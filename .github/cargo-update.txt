@@ -1,9 +1,9 @@
 # Crate updates for externals/bs-downloader/Cargo.lock, one per line: <crate> <exact version>.
 #
 # The lockfile is re-resolved in CI, with the pinned Rust toolchain: a push that changes this
-# file runs cargo-update.yml, which applies the lines in order with `cargo update --precise` and
-# uploads the new Cargo.lock with a list of what changed. Every crate that changes, including
-# transitive ones, is checked against its crates.io index checksum and its source at the published
-# commit (tagged where one exists) before the lockfile is committed, and ci.yml then builds it with
-# `--locked`. Remove the lines in the same commit as the lockfile, so the next request starts from an
-# empty list.
+# file runs cargo-update.yml, which first adds crates newly listed in Cargo.toml, then applies the
+# lines in order with `cargo update --precise`, and uploads the new Cargo.lock with a list of what
+# changed. Every crate that changes, including transitive ones, is checked against its crates.io
+# index checksum and its source at the published commit (tagged where one exists) before the
+# lockfile is committed, and ci.yml then builds it with `--locked`. Remove the lines in the same
+# commit as the lockfile, so the next request starts from an empty list.
