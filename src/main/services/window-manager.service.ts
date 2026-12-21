@@ -31,8 +31,20 @@ export class WindowManagerService {
         show: false,
         frame: false,
         titleBarOverlay: false,
+        // webSecurity is off in debug builds (also DEBUG_PROD): that lifts the same-origin policy
+        // between an app page and its subframes. Left as inherited for now; a later ticket.
         webPreferences: { preload: this.PRELOAD_PATH, webSecurity: !this.IS_DEBUG },
     };
+
+    // Windows with the privileged preload: pinned rather than left to Electron's defaults or a
+    // caller's options, so the preload stays isolated from page scripts and never runs in
+    // subframes (such as the map preview iframe).
+    private readonly appWindowWebPreferences = {
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
+    } as const;
 
     public static getInstance(): WindowManagerService {
         if (!WindowManagerService.instance) {
@@ -111,6 +123,7 @@ export class WindowManagerService {
             webPreferences: {
                 ...this.baseWindowOption.webPreferences,
                 ...options?.webPreferences,
+                ...this.appWindowWebPreferences,
                 preload: this.PRELOAD_PATH,
             },
         });

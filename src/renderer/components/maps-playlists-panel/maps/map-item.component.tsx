@@ -99,7 +99,8 @@ export function MapItemComponent <T = unknown>({ hash, title, autor, songAutor, 
     const songPlaying = useObservable(() => audioPlayer.playing$.pipe(map(playing => playing && audioPlayer.src === songUrl)));
 
     const MAP_DIFFICULTIES = useConstant(() => Object.values(SongDiffName))
-    const previewUrl = mapId ? `https://allpoland.github.io/ArcViewer/?id=${mapId}` : null;
+    // The id comes from BeatSaver: encoded so that it can't add parameters to the preview URL.
+    const previewUrl = mapId ? `https://allpoland.github.io/ArcViewer/?id=${encodeURIComponent(mapId)}` : null;
     const mapUrl = mapId ? `https://beatsaver.com/maps/${mapId}` : null;
     const authorUrl = autorId ? `https://beatsaver.com/profile/${autorId}` : null;
     const likesText = likes ? Intl.NumberFormat(undefined, { notation: "compact" }).format(likes).split(" ").join("") : null;

@@ -28,6 +28,8 @@ import { configureProxy } from './helpers/proxy.helpers';
 import { deleteFileSync, deleteFolderSync } from "./helpers/fs.helpers";
 import { tryit } from "shared/helpers/error.helpers";
 import { AutoUpdate } from "shared/models/config";
+import { IPC_LOG_ERROR_CHANNEL } from "shared/models/ipc/ipc-channel-allow-list";
+import { isAppIpcSender, logDroppedIpc } from "./helpers/ipc-sender.helpers";
 
 const isDebug = process.env.NODE_ENV === "development" || process.env.DEBUG_PROD === "true";
 const staticConfig = StaticConfigurationService.getInstance();
@@ -177,7 +179,11 @@ if (!gotTheLock) {
         }
 
         // Log renderer errors
-        ipcMain.on("log-error", (_, args: IpcRequest<unknown>) => {
+        ipcMain.on(IPC_LOG_ERROR_CHANNEL, (event, args: IpcRequest<unknown>) => {
+            if (!isAppIpcSender(event)) {
+                logDroppedIpc(IPC_LOG_ERROR_CHANNEL, "sender outside the app", event);
+                return;
+            }
             log.error(args?.args);
         });
 

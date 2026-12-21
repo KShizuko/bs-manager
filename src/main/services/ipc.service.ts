@@ -6,6 +6,8 @@ import { IpcReplier } from "shared/models/ipc/ipc-request.interface";
 import { serializeError } from 'serialize-error';
 import log from "electron-log";
 import { IpcChannels, IpcRequestType, IpcResponseType } from "shared/models/ipc/ipc-routes";
+import { isReplyChannelFor } from "shared/models/ipc/ipc-channel-allow-list";
+import { isAppIpcSender, logDroppedIpc } from "../helpers/ipc-sender.helpers";
 
 export class IpcService {
     private static instance: IpcService;
@@ -31,11 +33,25 @@ export class IpcService {
         return `${channel}_teardown`;
     }
 
-    private buildProxyListener<C extends IpcChannels>(listener: IpcListenerFromChannel<C>) {
-        return (event: IpcMainEvent, req: IpcRequest<IpcRequestType<C>>) => {
+    /**
+     * Every route goes through here, so this is where messages from outside the app's own pages
+     * are dropped, before a handler sees them. Returns whether the message was handed on.
+     */
+    private buildProxyListener<C extends IpcChannels>(channel: C, listener: IpcListenerFromChannel<C>) {
+        return (event: IpcMainEvent, req: IpcRequest<IpcRequestType<C>>): boolean => {
+            if (!isAppIpcSender(event)) {
+                logDroppedIpc(channel, "sender outside the app", event);
+                return false;
+            }
+            // The reply channel comes from the renderer; it may only name this route's replies.
+            if (!isReplyChannelFor(channel, req?.responceChannel)) {
+                logDroppedIpc(channel, "malformed reply channel", event);
+                return false;
+            }
             const window = BrowserWindow.fromWebContents(event.sender);
             const replier = (data: Observable<unknown>) => this.connectStream(req.responceChannel, window, data);
             listener(req.args, replier, event.sender);
+            return true;
         };
     }
 
@@ -57,8 +73,17 @@ export class IpcService {
 
         const unsubscribe = () => sub.unsubscribe();
 
+        // Only the app's own page may end the stream; a refused teardown leaves the listener armed.
+        const onTearDown = (event: IpcMainEvent) => {
+            if (isAppIpcSender(event)) {
+                unsubscribe();
+            } else {
+                logDroppedIpc(this.getTearDownChannel(channel), "sender outside the app", event);
+            }
+        };
+
         window.webContents.once("destroyed", unsubscribe);
-        window.webContents.ipc.once(this.getTearDownChannel(channel), unsubscribe);
+        window.webContents.ipc.on(this.getTearDownChannel(channel), onTearDown);
 
         sub.add(() => {
             window.webContents.ipc.removeAllListeners(this.getTearDownChannel(channel));
@@ -67,11 +92,16 @@ export class IpcService {
     }
 
     public on<C extends IpcChannels>(channel: C, listener: IpcListenerFromChannel<C>, ipc = ipcMain): void {
-        ipc.on(channel as string, this.buildProxyListener(listener));
+        ipc.on(channel as string, this.buildProxyListener(channel, listener));
     }
 
+    // Not ipc.once: a dropped message must not use up the one call the app's page is owed.
     public once<C extends IpcChannels>(channel: C, listener: IpcListenerFromChannel<C>, ipc = ipcMain): void {
-        ipc.once(channel as string, this.buildProxyListener(listener));
+        const proxy = this.buildProxyListener(channel, listener);
+        const onceProxy = (event: IpcMainEvent, req: IpcRequest<IpcRequestType<C>>) => {
+            if (proxy(event, req)) { ipc.removeListener(channel as string, onceProxy); }
+        };
+        ipc.on(channel as string, onceProxy);
     }
 }
 

@@ -4,11 +4,10 @@ declare global {
     interface Window {
         electron: {
             platform: "win32" | "linux",
+            // Only the IpcService protocol's channels are allowed; others throw (see main/preload.ts).
             ipcRenderer: {
                 sendMessage(channel: string, args: any): void;
-                on(channel: string, func: (...args: any) => void): (() => void) | undefined;
-                once(channel: string, func: (...args: any) => void): void;
-                removeAllListeners(channel: string): void;
+                on(channel: string, func: (...args: any) => void): () => void;
             };
             path: {
                 sep: "/"|"\\";

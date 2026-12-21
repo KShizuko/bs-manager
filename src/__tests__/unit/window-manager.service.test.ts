@@ -61,6 +61,21 @@ describe("WindowManagerService", () => {
         }));
     });
 
+    it("pins the isolation of preload windows, whatever the caller passes", async () => {
+        await windowManager.openWindow("index.html", {
+            webPreferences: { contextIsolation: false, sandbox: false, nodeIntegration: true, nodeIntegrationInSubFrames: true },
+        });
+
+        const { webPreferences } = (BrowserWindow as unknown as jest.Mock).mock.calls[0][0];
+        expect(webPreferences).toEqual(expect.objectContaining({
+            preload: expect.stringContaining("preload.js"),
+            contextIsolation: true,
+            sandbox: true,
+            nodeIntegration: false,
+            nodeIntegrationInSubFrames: false,
+        }));
+    });
+
     it("opens remote windows without a preload and with hardened preferences", async () => {
         await windowManager.openRemoteWindow("https://secure.oculus.com", {
             webPreferences: {
