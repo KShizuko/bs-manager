@@ -129,6 +129,9 @@ describe("BSLocalVersionService version folder confinement", () => {
         await writeFile(path.join(documentsDirectory, "keep.txt"), "user data", "utf-8");
 
         service = Object.create(BSLocalVersionService.prototype) as BSLocalVersionService;
+        // Object.create skips the field initializers. Without METADATA_FILE every metadata read and
+        // write throws and is swallowed, so a scan would never persist an id.
+        Object.assign(service, { METADATA_FILE: "metadata.config", CUSTOM_VERSIONS_KEY: "custom-versions" });
         internals = service as unknown as BSLocalVersionPathInternals;
         internals.installLocationService = { versionsDirectory: () => versionsDirectory };
         internals.steamService = { getGameFolder: jest.fn().mockResolvedValue(path.join(tempDirectory, "Steam", "Beat Saber")) };
