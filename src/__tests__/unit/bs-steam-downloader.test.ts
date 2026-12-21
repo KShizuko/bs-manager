@@ -261,7 +261,7 @@ describe("Steam download module", () => {
         const { downloader, processes, storage, start } = setup();
         let release: () => void;
         const writing = new Promise<void>(resolve => { release = resolve; });
-        const saveSession = storage.saveSession;
+        const { saveSession } = storage;
         storage.saveSession = async session => { await writing; await saveSession(session); };
         start();
         await flush();
