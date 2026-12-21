@@ -931,7 +931,14 @@ async fn cancellation_keeps_original_and_resumes_verified_partial_chunks() {
         .download_depot(&plan(directory.path()), &CancelToken::new(), |_| {})
         .await
         .unwrap();
-    assert_eq!(resumed.reused_bytes, pieces[0].len() as u64);
+    // The fixture may serve either chunk first and the cancel fires after the first chunk written;
+    // that chunk must be reused on resume and not fetched again. The pieces differ in length, so
+    // reused_bytes names the chunk.
+    let reused: &[u8] = pieces
+        .iter()
+        .copied()
+        .find(|piece| piece.len() as u64 == resumed.reused_bytes)
+        .expect("exactly one verified chunk is reused");
     assert!(
         !pending.exists(),
         "successful repair clears the resume marker"
@@ -940,14 +947,14 @@ async fn cancellation_keeps_original_and_resumes_verified_partial_chunks() {
         fs::read(directory.path().join("game.exe")).unwrap(),
         pieces.concat()
     );
-    let chunk_one = format!("/depot/42/chunk/{}", hex(&Sha1::digest(pieces[0])));
+    let reused_chunk = format!("/depot/42/chunk/{}", hex(&Sha1::digest(reused)));
     assert_eq!(
         fixture
             .requests
             .lock()
             .unwrap()
             .iter()
-            .filter(|path| **path == chunk_one)
+            .filter(|path| **path == reused_chunk)
             .count(),
         1
     );
