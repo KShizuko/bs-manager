@@ -61,6 +61,23 @@ New code must meet the model, and every change moves existing code towards it.
   every argument. `shell.openExternal` gets https URLs only.
 - Remote text is rendered as React text, never as HTML.
 
+## Steam traffic (Steam accounts are at stake)
+
+bs-downloader talks to Steam with the user's own login, so nothing may look like abuse or risk
+rate limiting or a lockout:
+- Begin-session, Steam Guard submits and RevokeToken (4 s timeout) run once each. The only automatic
+  repeats are bounded: the CM logon runs at most 3 times per download, 2 s and 4 s apart, and only
+  after connection errors; polling waits Steam's own interval (at least 1 s), tolerates 3
+  transient failures and ends after 5 minutes.
+- A rejected credential ends the login. A rejected Steam Guard code asks the user for a new one:
+  one submit per typed code, at most 3 codes per login.
+- Throttling from authentication or the CM (EResult 84 RateLimitExceeded, 87
+  AccountLoginDeniedThrottle) ends the run without a retry and is never treated as a connection
+  error.
+- Keep the existing bounds (CM rounds; CDN requests per server, races, attempts and backoff; at most
+  3 CDN tokens per server, requested one at a time) unless a reviewed ticket changes them for a
+  stated reason. Add no new Steam endpoints without one.
+
 ## Commands
 
 - CI (`ci.yml`, on every branch push) is the test; don't rely on a local Node or Rust toolchain.
