@@ -12,8 +12,11 @@ paths:
   SHA, with its version in a comment; never a branch (`@stable`) or a major tag (`@v4`).
 - No caches (`actions/cache`, setup-node `cache:`): a poisoned cache would outlive the run that
   wrote it.
-- Toolchains are pinned exactly and checked: Node against nodejs.org's GPG-signed SHASUMS, pnpm
-  through `packageManager` with its integrity, Rust through a pinned toolchain.
+- Toolchains are pinned exactly and checked: Node against nodejs.org's GPG-signed SHASUMS, Rust
+  through a pinned toolchain. pnpm runs only through Corepack (`corepack enable pnpm`, an empty
+  `COREPACK_HOME`), because Corepack is the only path that checks the `+sha512` pin in
+  `packageManager`. No pnpm from mise or `pnpm/action-setup` on PATH. Both package.json files must
+  carry the same pin.
 - Pass values between jobs through `env:`, never by splicing `${{ }}` into a script.
 - No secrets. Don't add a workflow or job that publishes, pushes or holds a write token without
   the maintainer's explicit decision.

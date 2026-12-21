@@ -1,4 +1,6 @@
 [tools]
 node = "24"
+# mise installs pnpm from its GitHub release binary, which the packageManager hash in
+# package.json does not cover. CI and release builds start pnpm only through Corepack.
 pnpm = "10.34.4"
 rust = "1.93"
