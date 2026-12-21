@@ -98,7 +98,7 @@ describe("renderer IpcService against the allow-list", () => {
         });
         // The renderer's crypto.randomUUID; Node's implementation of the same function if the test
         // environment doesn't expose Web Crypto.
-        if (typeof globalThis.crypto?.randomUUID !== "function") {
+        if (typeof global.crypto?.randomUUID !== "function") {
             Object.defineProperty(global, "crypto", { configurable: true, value: { randomUUID } });
         }
     });

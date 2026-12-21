@@ -62,17 +62,17 @@ ipc.on("one-click-install-playlist", (args, reply) => {
     reply(mapsManager.oneClickInstallPlaylist(args));
 });
 
-ipc.on("register-playlists-deep-link", (args, reply) => {
+ipc.on("register-playlists-deep-link", (_, reply) => {
     const maps = LocalPlaylistsManagerService.getInstance();
     reply(of(maps.enableDeepLinks()));
 });
 
-ipc.on("unregister-playlists-deep-link", (args, reply) => {
+ipc.on("unregister-playlists-deep-link", (_, reply) => {
     const maps = LocalPlaylistsManagerService.getInstance();
     reply(of(maps.disableDeepLinks()));
 });
 
-ipc.on("is-playlists-deep-links-enabled", (args, reply) => {
+ipc.on("is-playlists-deep-links-enabled", (_, reply) => {
     const maps = LocalPlaylistsManagerService.getInstance();
     reply(of(maps.isDeepLinksEnabled()));
 });

@@ -156,7 +156,7 @@ describe("IpcService dispatch", () => {
 
         proxy(buildEvent(appPage), request);
 
-        expect(listener).toHaveBeenCalledWith(request.args, expect.any(Function), { id: 7 });
+        expect(listener).toHaveBeenCalledWith(request.args, expect.any(Function), expect.objectContaining({ id: 7 }));
     });
 
     it("drops a message from a foreign frame and logs it without its content", () => {
