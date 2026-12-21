@@ -70,10 +70,10 @@ New code must meet the model, and every change moves existing code towards it.
   `cargo test --locked --manifest-path externals/bs-downloader/Cargo.toml`;
   `pnpm run build-rust-scripts`; `pnpm run lint`; `pnpm run build`; `pnpm run test:unit`; and
   electron-builder for the arm64 AppImage.
-- Crate updates: list `<crate> <exact version>` lines in `.github/cargo-update.txt`. A push that
-  changes it runs `cargo-update.yml`, which uploads the re-resolved Cargo.lock and a list of the
-  changed packages. Check every changed crate against its source before committing the lockfile,
-  and empty the request list in that same commit.
+- Crate updates, including new crates once they are in Cargo.toml: list `<crate> <exact version>`
+  lines in `.github/cargo-update.txt`. A push that changes it runs `cargo-update.yml`, which uploads
+  the re-resolved Cargo.lock and a list of the changed packages. Check every changed crate against
+  its source before committing the lockfile, and empty the request list in that same commit.
 
 ## Conventions
 
