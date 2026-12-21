@@ -25,7 +25,6 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
 
     const [mods, setMods] = useState(true);
     const [busy, setBusy] = useState(false);
-    const [percent, setPercent] = useState<number>();
     const [logLines, setLogLines] = useState<string[]>([]);
     const logRef = useRef<HTMLPreElement>(null);
 
@@ -33,12 +32,10 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
     const modsAvailable = !status?.modsUnavailable;
 
     useEffect(() => {
-        if (!modsAvailable) {
-            setMods(false);
-        } else if (status?.installed) {
-            setMods(status.mods);
-        }
-    }, [status?.installed, status?.mods, modsAvailable]);
+        // Also reset when nothing is installed: the slide is reused when the user switches versions,
+        // and another version's choice must not carry over
+        setMods(modsAvailable && (!status?.installed || status.mods));
+    }, [version, status?.installed, status?.mods, modsAvailable]);
 
     useEffect(() => {
         logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
@@ -51,13 +48,9 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
 
         setBusy(true);
         setLogLines([]);
-        setPercent(undefined);
 
         obs.subscribe({
             next: p => {
-                if (p.percent !== undefined) {
-                    setPercent(p.percent);
-                }
                 if (p.log) {
                     setLogLines(lines => [...lines, p.log].slice(-MAX_LOG_LINES));
                 }
@@ -74,7 +67,6 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
             },
             complete: () => {
                 setBusy(false);
-                setPercent(undefined);
                 notification.notifySuccess({ title: `pages.version-viewer.arm64.notifications.${action}-success` });
                 onStatusChange();
             },
@@ -82,6 +74,23 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
     };
 
     const reinstallNeeded = status?.installed && !status.ready;
+
+    const uninstallButton = status?.installed && (
+        <BsmButton
+            className="px-4 py-1 rounded-md"
+            typeColor="error"
+            withBar={false}
+            disabled={busy}
+            text="pages.version-viewer.arm64.uninstall"
+            onClick={() => run("uninstall")}
+        />
+    );
+
+    const installerLog = (
+        <pre ref={logRef} className="grow min-h-24 overflow-auto text-xs bg-light-main-color-3 dark:bg-main-color-1 rounded-md p-2 whitespace-pre-wrap">
+            {logLines.length ? logLines.join("\n") : t("pages.version-viewer.arm64.log-placeholder")}
+        </pre>
+    );
 
     return (
         <div className="w-full shrink-0 px-3 pb-3 flex flex-col items-center">
@@ -92,12 +101,21 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
                 </div>
 
                 {status?.unsupported ? (
-                    <p className="text-sm font-bold text-red-500">
-                        {t(`pages.version-viewer.arm64.unsupported.${status.unsupported}`, {
-                            versions: status.supportedVersions?.join(", ") ?? "?",
-                            proton: status.protonVersion ?? "?",
-                        })}
-                    </p>
+                    <>
+                        <p className="text-sm font-bold text-red-500">
+                            {t(`pages.version-viewer.arm64.unsupported.${status.unsupported}`, {
+                                versions: status.supportedVersions?.join(", ") ?? "?",
+                                proton: status.protonVersion ?? "?",
+                            })}
+                        </p>
+                        {/* E.g. after a Proton update: the way back to the x64 game, which still runs */}
+                        {status.installed && (
+                            <>
+                                <div className="flex gap-2">{uninstallButton}</div>
+                                {installerLog}
+                            </>
+                        )}
+                    </>
                 ) : (
                     <>
                         <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
@@ -134,22 +152,10 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
                                 text={status?.installed ? "pages.version-viewer.arm64.reinstall" : "pages.version-viewer.arm64.install"}
                                 onClick={() => run("install")}
                             />
-                            {status?.installed && (
-                                <BsmButton
-                                    className="px-4 py-1 rounded-md"
-                                    typeColor="error"
-                                    withBar={false}
-                                    disabled={busy}
-                                    text="pages.version-viewer.arm64.uninstall"
-                                    onClick={() => run("uninstall")}
-                                />
-                            )}
-                            {busy && percent !== undefined && <span className="self-center text-sm">{percent}%</span>}
+                            {uninstallButton}
                         </div>
 
-                        <pre ref={logRef} className="grow min-h-24 overflow-auto text-xs bg-light-main-color-3 dark:bg-main-color-1 rounded-md p-2 whitespace-pre-wrap">
-                            {logLines.length ? logLines.join("\n") : t("pages.version-viewer.arm64.log-placeholder")}
-                        </pre>
+                        {installerLog}
                     </>
                 )}
 

@@ -14,14 +14,14 @@ is never upstreamed.
 - `externals/bs-downloader/`: the Rust Steam depot downloader (login, manifests, chunks)
 - `release/app/`: the packaged app's own `package.json` (native modules) and lockfile
 - `electron-builder.config.js`, `electron.vite.config.mts`, `.erb/scripts/`: build and packaging
-- `src/main/services/bs-arm64.service.ts`: the ARM64 tab (installs bs-arm64 into an instance)
+- `src/main/services/bs-arm64.service.ts`: the ARM64 tab (installs the bundled bs-arm64 release into
+  an instance); `src/shared/models/bs-arm64/bs-arm64-release.json` pins that release
 - `src/shared/frame-features.ts`: the central list of features the Frame build switches off (maps,
   playlists, models, OneClick links); only their entry points read it, their code stays as upstream's
 
 ## Trust model (don't weaken)
 
 The inherited code doesn't meet all of this yet. Open audit findings include:
-- the ARM64 tab fetching `releases/latest`;
 - OneClick links (`bsplaylist://` fetches any URL once confirmed): dormant while switched off in
   `src/shared/frame-features.ts`; fix before re-enabling;
 - the updater, which points at Zagrios' releases;
@@ -86,7 +86,7 @@ rate limiting or a lockout:
 - CI (`ci.yml`, on every branch push) is the test; don't rely on a local Node or Rust toolchain.
   Actions stays off until every branch and tag carries only reviewed workflows
   (`.claude/rules/workflows.md`). Until a CI run has passed, say so instead of claiming a pass.
-- CI runs, in order: `pnpm install --frozen-lockfile`;
+- CI runs, in order: `.github/scripts/fetch-bs-arm64.sh`; `pnpm install --frozen-lockfile`;
   `cargo test --locked --manifest-path externals/bs-downloader/Cargo.toml`;
   `pnpm run build-rust-scripts`; `pnpm run lint`; `pnpm run build`; `pnpm run test:unit`; and
   electron-builder for the arm64 AppImage.
@@ -94,6 +94,11 @@ rate limiting or a lockout:
   lines in `.github/cargo-update.txt`. A push that changes it runs `cargo-update.yml`, which uploads
   the re-resolved Cargo.lock and a list of the changed packages. Check every changed crate against
   its source before committing the lockfile, and empty the request list in that same commit.
+- bs-arm64 updates: CI warns when KShizuko/bs-arm64 has a newer release than the one bundled. Moving
+  to it is a reviewed ticket: download the release, check it (`gh attestation verify` with the flags
+  in `.github/scripts/fetch-bs-arm64.sh`), then set the tag, every SHA-256 and the version lists in
+  `bs-arm64-release.json`. CI compares them with the release's manifest. Check that
+  `hasX64ModLoader` still follows the installer's BSIPA rules (`_install_bsipa_fixes`).
 
 ## Conventions
 

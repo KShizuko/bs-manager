@@ -69,7 +69,7 @@
                 "reinstall": "Reinstall",
                 "uninstall": "Uninstall",
                 "log-placeholder": "Installer output appears here.",
-                "reinstall-needed": "Reinstall needed: Proton or the bs-arm64 release changed since the install.",
+                "reinstall-needed": "Reinstall needed: Proton, BSIPA or the bs-arm64 release changed since the install.",
                 "unsupported": {
                     "NOT_LINUX_ARM64": "Only available on ARM64 Linux.",
                     "PROTON_NOT_ARM64": "Select an ARM64 Proton (e.g. \"Proton 11.0 (ARM64)\") in the settings.",
@@ -86,7 +86,7 @@
                 },
                 "errors": {
                     "BS_ARM64_NO_MATCHING_RELEASE": "No bs-arm64 release for this Proton version yet",
-                    "BS_ARM64_CHECKSUM_MISMATCH": "Download corrupted (checksum mismatch)",
+                    "BS_ARM64_CHECKSUM_MISMATCH": "BSManager's bs-arm64 files are missing or damaged. Install BSManager again.",
                     "BS_ARM64_INSTALLER_FAILED": "Native ARM64 install failed"
                 }
             },
@@ -615,7 +615,7 @@
                     "EXIT": "Beat Saber вылетел, пытаемся проверить файлы.",
                     "OCULUS_LIB_NOT_FOUND": "Проверьте, правильно ли установлено приложение Oculus, и правильно ли определены библиотеки в Oculus.",
                     "PROTON_NOT_SET": "Установите путь к Proton в настройках.",
-                    "BS_ARM64_OUTDATED": "Proton or the bs-arm64 release changed. Reinstall the native ARM64 build in the ARM64 tab.",
+                    "BS_ARM64_OUTDATED": "Proton, BSIPA or the bs-arm64 release changed. Reinstall the native ARM64 build in the ARM64 tab.",
                     "PROTON_NOT_FOUND": "Установите путь к Proton в настройках.",
                     "ORIGINAL_OCULUS_NOT_INSTALLED": "Beat Saber должен быть установлен из приложения Oculus перед открытием."
                 },

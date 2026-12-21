@@ -68,7 +68,7 @@ When it prints `done`, BSManager is in the Frame's **Launch program** list (see 
 1. BSManager asks for your **Proton folder**. Choose
    `/home/steamos/.local/share/Steam/steamapps/common/Proton 11.0 (ARM64)`.
 2. Sign in with Steam and download or select a Beat Saber version the native ARM64 build supports
-   (see bs-arm64's [Game versions](https://github.com/DaVarga/bs-arm64#game-versions)).
+   (see bs-arm64's [Game versions](https://github.com/KShizuko/bs-arm64#game-versions)).
    BSManager only downloads versions whose file list matches a fingerprint it ships with, taken
    from what Steam's own client installed. For now that's **1.44.1**. Downloading or verifying
    (**Verify files**) other versions is refused before BSManager contacts Steam, with a message
@@ -78,9 +78,13 @@ When it prints `done`, BSManager is in the Frame's **Launch program** list (see 
 
 ## Native ARM64 Beat Saber
 
-BSManager runs the x64 version of Beat Saber through emulation. For the versions the matching
-bs-arm64 release was tested with it can install a native ARM64 build instead,
-which needs less than half the CPU time per frame. The ARM64 tab shows that list for other versions.
+BSManager runs the x64 version of Beat Saber through emulation. For the versions its bs-arm64 release
+was tested with it can install a native ARM64 build instead, which needs less than half the CPU time
+per frame. The ARM64 tab shows that list for other versions.
+
+BSManager comes with one checked bs-arm64 release and never downloads another; a newer one arrives
+with a BSManager update. The installer itself downloads the game engine's ARM64 files from Unity's
+servers (about 500 MB, once) and checks them against fixed checksums.
 
 1. Select the Beat Saber version in BSManager. To keep the x64 version too, work on a copy: gear
    menu at the top right → **Clone**.
@@ -93,8 +97,15 @@ which needs less than half the CPU time per frame. The ARM64 tab shows that list
 
    ![ARM64 tab before installing](images/steam-frame/bsm-arm64-tab.webp)
 
-3. When the log ends with `done`, the version is native. Launch it as usual. **Reinstall** after a
-   Proton update or a new bs-arm64 release, and **Uninstall** puts the x64 files back.
+3. When the log ends with `done`, the version is native. Launch it as usual. **Uninstall** puts the
+   x64 files back.
+
+   Press **Reinstall** after you install or update **BSIPA** in the Mods tab (that puts BSIPA's x64
+   files back), after a Proton update, and after a BSManager update with a new bs-arm64 release.
+   Until then BSManager doesn't start the version and says that a reinstall is needed.
+
+   If Proton updates to a build this BSManager's bs-arm64 release has no files for, the tab says so.
+   Wait for a BSManager update, or press **Uninstall** to play the x64 version meanwhile.
 
    ![ARM64 tab after installing](images/steam-frame/bsm-arm64-installed.webp)
 
@@ -104,7 +115,7 @@ list). On ARM64 its loudness measurement is expensive and makes frame times less
 Tip: turn off **Screen Distortion** in the game's graphics settings. It costs a lot of GPU time on the
 Frame, and bs-arm64 v0.1.6 shows frozen ghost images with it on.
 
-Details: [bs-arm64](https://github.com/DaVarga/bs-arm64).
+Details: [bs-arm64](https://github.com/KShizuko/bs-arm64).
 
 ## Foveated rendering
 

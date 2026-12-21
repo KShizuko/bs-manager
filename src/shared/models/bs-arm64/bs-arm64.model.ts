@@ -1,35 +1,29 @@
 /**
  * Native ARM64 build of Beat Saber for ARM64 Proton (e.g. the Steam Frame).
- * The runtime itself lives in https://github.com/DaVarga/bs-arm64; BSManager
- * downloads its release matching the selected Proton build and runs its installer.
+ * The runtime itself lives in https://github.com/KShizuko/bs-arm64; BSManager bundles one release of
+ * it and runs the installer of the file matching the selected Proton build.
  */
 
-export const BS_ARM64_REPOSITORY = "DaVarga/bs-arm64";
+import release from "./bs-arm64-release.json";
 
-// bs-arm64-manifest.json of a release (0.3.2 and later): what the release was tested with
-export const BS_ARM64_MANIFEST_ASSET = "bs-arm64-manifest.json";
+export const BS_ARM64_REPOSITORY = "KShizuko/bs-arm64";
 
-export interface BsArm64ProtonVersion {
-    // Release asset to install for this Proton version, e.g. "bs-arm64-v0.3.2-proton-11.0-2c.tar.gz"
-    artifact: string;
-}
-
-export interface BsArm64Manifest {
-    version: string;
-    // Proton version the DLLs are built against (kept for older BSManager versions)
-    proton: string;
-    // Proton versions the DLLs work with, by Proton tag ("proton-11.0-2e"), each tested on the Steam Frame
-    protonVersions: Record<string, BsArm64ProtonVersion>;
-    unityVersions: string[];
+/** The bs-arm64 release this build bundles and what it was tested with. */
+export interface BsArm64Release {
+    tag: string;
+    // SHA-256 of the release's bs-arm64-manifest.json; CI compares the fields below with that file
+    manifestSha256: string;
+    // Bundled release files (in assets/bs-arm64) and their SHA-256
+    artifacts: Record<string, string>;
+    // The file to install for each Proton version, by Proton tag ("proton-11.0-2e")
+    protonVersions: Record<string, string>;
     bsVersions: string[];
     bsipaVersions: string[];
 }
 
-// When GitHub can't be reached
-export const BS_ARM64_FALLBACK_MANIFEST: Pick<BsArm64Manifest, "bsVersions" | "bsipaVersions"> = {
-    bsVersions: ["1.44.1"],
-    bsipaVersions: ["4.3.7"],
-};
+// Compiled into the app, so nothing on disk or online decides which release runs. To move to a newer
+// release, see "bs-arm64 updates" in CLAUDE.md.
+export const BS_ARM64_RELEASE: Readonly<BsArm64Release> = release;
 
 export enum BsArm64Unsupported {
     NOT_LINUX_ARM64 = "NOT_LINUX_ARM64",
@@ -49,7 +43,7 @@ export enum BsArm64ModsUnavailable {
 export interface BsArm64Status {
     // Why this instance can't be patched; undefined when it can
     unsupported?: BsArm64Unsupported;
-    // Beat Saber versions the release matching the Proton build was tested with
+    // Beat Saber versions the bundled release was tested with
     supportedVersions?: string[];
     // Why mod support can't be installed; undefined when it can
     modsUnavailable?: BsArm64ModsUnavailable;
@@ -60,10 +54,10 @@ export interface BsArm64Status {
     mods: boolean;
     // Build of the selected Proton, e.g. "proton-11.0-2c-arm64"
     protonVersion?: string;
-    // The game can be launched without installing again (false after a Proton update, or for an
-    // instance installed by a release older than BSManager supports)
+    // The game can be launched without installing again. False after a Proton update, after BSIPA put
+    // its x64 files back, or when another bs-arm64 release patched the instance.
     ready: boolean;
-    // bs-arm64 release the instance was patched with, e.g. "v0.1.1"
+    // bs-arm64 release the instance was patched with, e.g. "v0.5.2.1"
     installedRelease?: string;
 }
 
@@ -72,10 +66,8 @@ export interface BsArm64InstallOptions {
 }
 
 export interface BsArm64Progress {
-    // Output line of the download or installer, for the log view
+    // Output line of the installer, for the log view
     log?: string;
-    // Download progress, 0-100
-    percent?: number;
 }
 
 export enum BsArm64Error {

@@ -191,6 +191,14 @@ export function VersionViewer() {
         });
     };
 
+    const handleTabChange = (index: number) => {
+        setCurrentTabIndex(index);
+        // Installing BSIPA in the Mods tab can make a reinstall of the ARM64 build necessary
+        if (tabs[index] === "arm64") {
+            loadArm64Status();
+        }
+    };
+
     const handleModsDisclaimerDecline = () => {
         setCurrentTabIndex(() => 0);
     };
@@ -227,7 +235,7 @@ export function VersionViewer() {
         <>
             <BsmImage className="absolute w-full h-full top-0 left-0 object-cover" image={state.ReleaseImg || DefautVersionImage} errorImage={DefautVersionImage} />
             <div className="relative flex items-center flex-col w-full h-full text-gray-200 backdrop-blur-lg">
-                <TabNavBar className="my-4" tabIndex={currentTabIndex} tabsText={tabs.map(tab => `misc.${tab}`)} onTabChange={(i: number) => setCurrentTabIndex(i)} />
+                <TabNavBar className="my-4" tabIndex={currentTabIndex} tabsText={tabs.map(tab => `misc.${tab}`)} onTabChange={handleTabChange} />
                 <div className="w-full min-h-0 grow flex transition-transform duration-300" style={{ transform: `translate(${-(currentTabIndex * 100)}%, 0)` }}>
                     <LaunchSlide version={state} />
                     {tabs.includes("maps") && (

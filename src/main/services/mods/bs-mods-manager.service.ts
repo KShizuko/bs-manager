@@ -22,7 +22,6 @@ import { BsmShellLog, bsmSpawn } from "main/helpers/os.helpers";
 import { setDotNet32BitRequired } from "main/helpers/dotnet.helpers";
 import { BbmFullMod, BbmModVersion, ExternalMod } from "../../../shared/models/mods/mod.interface";
 import { SteamService } from "../steam.service";
-import { BsArm64Service } from "../bs-arm64.service";
 import { planPrefixCommand, PrefixCommandPlan } from "../bs-launcher/launch-plan";
 import { ModsGridStatus } from "shared/models/mods/mod-ipc.model";
 import { getModsState } from "shared/helpers/mods-plan.helpers";
@@ -323,21 +322,15 @@ export class BsModsManagerService {
 
         // Executing IPA.exe when BSIPA is already installed could potentially corrupt the game.
         const shouldRunIPA = isBSIPA && !pathExistsSync(path.join(versionPath, "winhttp.dll"));
-        const res = shouldRunIPA
+        // In a native ARM64 instance this puts BSIPA's x64 files back. The ARM64 tab and the launch
+        // then ask for a reinstall (bs-arm64.service.ts); installing a mod never runs that installer.
+        return shouldRunIPA
             ? extracted &&
               (await this.executeIPA(version, ["-n"]).catch(e => {
                   log.error(e);
                   return false;
               }))
             : extracted;
-
-        if (isBSIPA && res) {
-            // BSIPA's x64 Doorstop/MonoMod may be back in a native ARM64 instance
-            await BsArm64Service.getInstance().reapplyAfterBsipaChange(version)
-                .catch(e => log.error("Could not re-apply the native ARM64 mod fixes", e));
-        }
-
-        return res;
     }
 
     private async clearIpaFolder(version: BSVersion): Promise<void> {
