@@ -9,7 +9,7 @@ import { deleteFile, deleteFolder, hashFile, pathExist, Progression } from "../.
 import { lastValueFrom, Observable } from "rxjs";
 import recursiveReadDir from "recursive-readdir";
 import { sToMs } from "../../../shared/helpers/time.helpers";
-import { copyFile, ensureDir, pathExistsSync, readdirSync, readFile, writeFile } from "fs-extra";
+import { copyFile, ensureDir, lstat, pathExistsSync, readdir, readdirSync, readFile, writeFile } from "fs-extra";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { popElement } from "shared/helpers/array.helpers";
 import { resolveRelativeFolder } from "main/helpers/ipc-arguments.helpers";
@@ -25,6 +25,7 @@ import { SteamService } from "../steam.service";
 import { planPrefixCommand, PrefixCommandPlan } from "../bs-launcher/launch-plan";
 import { ModsGridStatus } from "shared/models/mods/mod-ipc.model";
 import { getModsState } from "shared/helpers/mods-plan.helpers";
+import { safeLt } from "shared/helpers/semver.helpers";
 
 export class BsModsManagerService {
     private static instance: BsModsManagerService;
@@ -159,6 +160,8 @@ export class BsModsManagerService {
             return false;
         }
 
+        await this.refreshIpaBackups(versionPath);
+
         const runnableIpaPath = await this.getRunnableIpaPath(ipaPath);
         const removeIpaCopy = async () => {
             if (runnableIpaPath !== ipaPath) {
@@ -202,7 +205,7 @@ export class BsModsManagerService {
             const timeout = setTimeout(() => {
                 log.info("IPA process timed out");
                 finish(false);
-            }, sToMs(30));
+            }, sToMs(120)); // it walks the whole version folder, songs included, emulated on ARM64
 
             processIPA.stdout?.on("data", data => {
                 log.info("IPA process stdout", data.toString());
@@ -229,13 +232,46 @@ export class BsModsManagerService {
     }
 
     /**
+     * IPA.exe first restores the files it backed up. The game's own one among them is
+     * UnityEngine.CoreModule.dll, which BSIPA patches. If the game was updated since (by Steam, maybe
+     * before this version was cloned or imported), the old file would break it. Such an update also
+     * undoes the patch, so an unpatched file is the right one to back up. BSIPA does the same when it
+     * patches the file at the next start.
+     */
+    private async refreshIpaBackups(versionPath: string): Promise<void> {
+        const coreModule = path.join("Beat Saber_Data", "Managed", "UnityEngine.CoreModule.dll");
+        const current = await readFile(path.join(versionPath, coreModule)).catch((): null => null);
+        if (!current || current.includes("IPA.Injector")) {
+            return;
+        }
+
+        const backups = path.join(ModsInstallFolder.IPA, "Backups", "Beat Saber");
+        const names = await readdir(path.join(versionPath, backups)).catch((): string[] => []);
+        for (const name of names) {
+            const backup = path.join(backups, name, coreModule);
+            const stats = await lstat(path.join(versionPath, backup)).catch((): null => null);
+            if (!stats?.isFile()) {
+                continue;
+            }
+            // The version may be an imported folder: a link in it must not lead the write elsewhere
+            const backupPath = path.join(versionPath, await resolveRelativeFolder(versionPath, backup));
+            const previous = await readFile(backupPath);
+            // The start of the backup, or nothing: an IPA.exe run that was cut off while it restored the
+            // file. The backup is then the only complete one.
+            if (!previous.subarray(0, current.length).equals(current)) {
+                await writeFile(backupPath, current);
+            }
+        }
+    }
+
+    /**
      * IPA.exe is an AnyCPU .NET assembly. ARM64 Wine runs those as native ARM64
      * processes, but the wine-mono in Proton 11.0 (ARM64) only ships x86/x86_64 builds,
      * so Mono fails to load. Run a copy flagged 32BITREQUIRED instead, which Wine runs
      * as x86 through FEX. IPA.exe itself is left untouched since its hash is checked.
      */
     private async getRunnableIpaPath(ipaPath: string): Promise<string> {
-        if (process.platform !== "linux" || !tryit(() => this.linuxService.isArm64Wine()).result) {
+        if (!this.isArm64Wine()) {
             return ipaPath;
         }
 
@@ -320,17 +356,39 @@ export class BsModsManagerService {
 
         log.info("Mod zip extraction end", mod.mod.name, "to", destDir, "success:", extracted);
 
-        // Executing IPA.exe when BSIPA is already installed could potentially corrupt the game.
-        const shouldRunIPA = isBSIPA && !pathExistsSync(path.join(versionPath, "winhttp.dll"));
+        // When BSIPA is already installed, it runs a newer IPA.exe itself where it can.
+        const shouldRunIPA = isBSIPA && (
+            !pathExistsSync(path.join(versionPath, "winhttp.dll")) || await this.mustFinishBsipaUpdate(mod.version, version)
+        );
+        if (!extracted || !shouldRunIPA) {
+            return extracted;
+        }
+
         // In a native ARM64 instance this puts BSIPA's x64 files back. The ARM64 tab and the launch
         // then ask for a reinstall (bs-arm64.service.ts); installing a mod never runs that installer.
-        return shouldRunIPA
-            ? extracted &&
-              (await this.executeIPA(version, ["-n"]).catch(e => {
-                  log.error(e);
-                  return false;
-              }))
-            : extracted;
+        const res = await this.executeIPA(version, ["-n"]).catch(e => {
+            log.error(e);
+            return false;
+        });
+        return res;
+    }
+
+    /**
+     * Whether BSManager has to run IPA.exe for this BSIPA update. Elsewhere BSIPA does that itself: at
+     * the next game start it finds an IPA.exe newer than itself, starts it and quits the game. ARM64
+     * Wine can't run that IPA.exe (see getRunnableIpaPath), so the game would quit at every start.
+     */
+    private async mustFinishBsipaUpdate(update: BbmModVersion, version: BSVersion): Promise<boolean> {
+        if (!this.isArm64Wine()) {
+            return false;
+        }
+        const installed = await this.getBsipaInstalled(version);
+        // If the installed version isn't known, IPA.exe finds out: it doesn't replace a newer BSIPA
+        return !installed || safeLt(installed.modVersion, update.modVersion);
+    }
+
+    private isArm64Wine(): boolean {
+        return process.platform === "linux" && !!tryit(() => this.linuxService.isArm64Wine()).result;
     }
 
     private async clearIpaFolder(version: BSVersion): Promise<void> {
