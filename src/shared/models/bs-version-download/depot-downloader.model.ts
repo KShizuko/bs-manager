@@ -46,9 +46,12 @@ export enum DepotDownloaderErrorEvent {
     NotAllowed = "NotAllowed",
     ConnectionTimeout = "ConnectionTimeout",
     ConnectionError = "ConnectionError",
+    RateLimitExceeded = "RateLimitExceeded",
     TokenRejected = "TokenRejected",
     LicenceError = "LicenceError",
     AccessDenied = "AccessDenied",
+    /** A CDN refused the content (HTTP 403); unlike AccessDenied it says nothing about the account. */
+    ContentDenied = "ContentDenied",
     Unknown = "Unknown",
 }
 

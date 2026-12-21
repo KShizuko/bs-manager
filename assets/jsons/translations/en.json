@@ -477,7 +477,8 @@
                         "LicenceError": "Unable to get the list of licenses.",
                         "RateLimitExceeded": "You've tried too many times, wait a while and try again later.",
                         "TokenRejected": "Your login token has been rejected 😕 Please try again.",
-                        "AccessDenied": "Access to Steam has been denied."
+                        "AccessDenied": "Access to Steam has been denied.",
+                        "ContentDenied": "Steam's download servers refused access to the game files. Please try again later."
                     }
                 }
             },

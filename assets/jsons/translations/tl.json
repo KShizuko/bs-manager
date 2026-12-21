@@ -477,7 +477,8 @@
                         "LicenceError": "Hindi makuha ang listahan ng mga lisensya.",
                         "RateLimitExceeded": "Masyado ka nang maraming beses kumonek, maghintay ng kaunti at subukan muli mamaya.",
                         "TokenRejected": "Ang iyong login token ay tinanggihan 😕 Paki subukan muli.",
-                        "AccessDenied": "Ang pag-access sa Steam ay tinanggihan."
+                        "AccessDenied": "Ang pag-access sa Steam ay tinanggihan.",
+                        "ContentDenied": "Tinanggihan ng mga download server ng Steam ang pag-access sa mga file ng laro. Paki subukan muli mamaya."
                     }
                 }
             },

@@ -477,7 +477,8 @@
                         "LicenceError": "无法获取许可证列表。",
                         "RateLimitExceeded": "你已经尝试了太多次，请稍等片刻，稍后再试。",
                         "TokenRejected": "你的登录令牌已被拒绝 😕 请重试。",
-                        "AccessDenied": "访问 Steam 被拒绝。"
+                        "AccessDenied": "访问 Steam 被拒绝。",
+                        "ContentDenied": "Steam 下载服务器拒绝访问游戏文件。请稍后重试。"
                     }
                 }
             },

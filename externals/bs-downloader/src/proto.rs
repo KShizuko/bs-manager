@@ -1,3 +1,5 @@
+use zeroize::Zeroize;
+
 #[derive(Clone, PartialEq, prost::Message)]
 pub(crate) struct Header {
     #[prost(fixed64, optional, tag = "1")]
@@ -37,6 +39,7 @@ pub(crate) struct Heartbeat {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+#[prost(skip_debug)]
 pub(crate) struct Logon {
     #[prost(uint32, tag = "1")]
     pub protocol_version: u32,
@@ -163,7 +166,19 @@ pub(crate) struct CdnAuthRequest {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+#[prost(skip_debug)]
 pub(crate) struct CdnAuthResponse {
     #[prost(string, tag = "1")]
     pub token: String,
+}
+
+// The logon carries the refresh token (as access_token), the CDN response a CDN token.
+crate::secret::redacted_debug!(Logon, CdnAuthResponse);
+
+/// The logon is built in `Zeroizing`, so the refresh token is wiped on drop, cancellation
+/// included.
+impl Zeroize for Logon {
+    fn zeroize(&mut self) {
+        self.access_token.zeroize();
+    }
 }

@@ -1,4 +1,4 @@
-use crate::transfer::CancelToken;
+use crate::{secret::Secret, transfer::CancelToken};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
@@ -7,6 +7,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use tokio::sync::mpsc;
+use zeroize::Zeroizing;
 
 pub const VERSION: u8 = 1;
 const MAX_COMMAND: u64 = 128 * 1024;
@@ -14,7 +15,8 @@ const MAX_COMMAND: u64 = 128 * 1024;
 #[serde(tag = "command", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Command {
     Start { version: u8, options: Options },
-    Input { value: String },
+    /// A Steam Guard code.
+    Input { value: Secret },
     Cancel,
 }
 
@@ -28,8 +30,8 @@ pub struct Options {
     #[serde(default)]
     pub username: String,
     #[serde(default)]
-    pub password: String,
-    pub refresh_token: Option<String>,
+    pub password: Secret,
+    pub refresh_token: Option<Secret>,
     #[serde(default)]
     pub qr: bool,
     /// Keep the Steam session for later downloads. Missing means no, so a host that does not ask
@@ -77,12 +79,12 @@ impl Output {
         }
     }
 
-    fn write(&self, out: &mut impl Write, line: Option<Vec<u8>>) {
+    fn write(&self, out: &mut impl Write, line: Option<&[u8]>) {
         if self.lost.load(Ordering::Acquire) {
             return;
         }
         let written = match line {
-            Some(line) => out.write_all(&line).is_ok() && out.flush().is_ok(),
+            Some(line) => out.write_all(line).is_ok() && out.flush().is_ok(),
             None => false,
         };
         if !written {
@@ -113,11 +115,33 @@ pub fn emit(kind: &str, sub_type: &str, data: impl Serialize) {
         sub_type,
         data,
     };
-    let line = serde_json::to_vec(&event).ok().map(|mut line| {
-        line.push(b'\n');
-        line
-    });
-    OUTPUT.write(&mut std::io::stdout().lock(), line);
+    let line = serialize_line(&event);
+    OUTPUT.write(
+        &mut std::io::stdout().lock(),
+        line.as_deref().map(Vec::as_slice),
+    );
+}
+
+/// Session/Authenticated carries the refresh token, so every line is wiped once written. It is
+/// measured first and built in a buffer of exactly that size: a growing buffer would leave
+/// copies behind in the allocations it outgrew.
+fn serialize_line(value: &impl Serialize) -> Option<Zeroizing<Vec<u8>>> {
+    struct Counter(usize);
+    impl Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value).ok()?;
+    let mut line = Zeroizing::new(Vec::with_capacity(counter.0 + 1));
+    serde_json::to_writer(&mut *line, value).ok()?;
+    line.push(b'\n');
+    Some(line)
 }
 
 pub fn input(cancel: CancelToken) -> mpsc::Receiver<Command> {
@@ -125,7 +149,10 @@ pub fn input(cancel: CancelToken) -> mpsc::Receiver<Command> {
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
         loop {
-            let mut line = String::new();
+            // The start command carries the password or refresh token, an input command a Steam
+            // Guard code. The line is wiped when dropped, and its buffer is sized for the longest
+            // line read, so it never reallocates and leaves no unwiped copy behind.
+            let mut line = Zeroizing::new(String::with_capacity(MAX_COMMAND as usize + 1));
             let result = (&mut stdin).take(MAX_COMMAND + 1).read_line(&mut line);
             if !matches!(result, Ok(size) if size > 0 && size <= MAX_COMMAND as usize) {
                 cancel.cancel();
@@ -184,15 +211,48 @@ mod tests {
             broken: false,
             writes: 0,
         };
-        output.write(&mut pipe, Some(b"first\n".to_vec()));
+        output.write(&mut pipe, Some(b"first\n"));
         assert!(!output.lost.load(Ordering::Acquire) && !cancel.is_cancelled());
         pipe.broken = true;
-        output.write(&mut pipe, Some(b"token\n".to_vec()));
+        output.write(&mut pipe, Some(b"token\n"));
         assert!(output.lost.load(Ordering::Acquire) && cancel.is_cancelled());
         let writes = pipe.writes;
         pipe.broken = false;
-        output.write(&mut pipe, Some(b"later\n".to_vec()));
+        output.write(&mut pipe, Some(b"later\n"));
         assert_eq!(pipe.writes, writes);
+    }
+
+    #[test]
+    fn output_lines_are_built_without_reallocating() {
+        let line = serialize_line(&Event {
+            version: VERSION,
+            kind: "Session",
+            sub_type: "Authenticated",
+            data: serde_json::json!({ "username": "u", "refreshToken": "x".repeat(5000) }),
+        })
+        .unwrap();
+        assert_eq!(line.last(), Some(&b'\n'));
+        // Exactly the measured size: the buffer never grew, so no outgrown copy is left behind.
+        assert_eq!(line.len(), line.capacity());
+    }
+
+    #[test]
+    fn credentials_in_commands_are_held_as_secrets() {
+        let command: Command = serde_json::from_str(r#"{"command":"start","version":1,"options":{"app":620980,"depot":620981,"manifest":"1","directory":"/tmp/game","username":"u","password":"fixture-password","refreshToken":"fixture-token"}}"#).unwrap();
+        let Command::Start { options, .. } = command else {
+            panic!()
+        };
+        assert_eq!(options.password.expose(), "fixture-password");
+        assert_eq!(
+            options.refresh_token.as_ref().map(Secret::expose),
+            Some("fixture-token")
+        );
+        let command: Command =
+            serde_json::from_str(r#"{"command":"input","value":"ABCDE"}"#).unwrap();
+        let Command::Input { value } = command else {
+            panic!()
+        };
+        assert_eq!(value.expose(), "ABCDE");
     }
 
     #[test]

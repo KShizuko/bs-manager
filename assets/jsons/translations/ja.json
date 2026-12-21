@@ -477,7 +477,8 @@
                         "LicenceError": "ライセンスリストを取得できません。",
                         "RateLimitExceeded": "何度も試しているのでしばらくたって、もう一度お試しください。",
                         "TokenRejected": "ログイントークンが拒否されました 😕 もう一度お試しください。",
-                        "AccessDenied": "Steamへのアクセスが拒否されました。"
+                        "AccessDenied": "Steamへのアクセスが拒否されました。",
+                        "ContentDenied": "Steamのダウンロードサーバーがゲームファイルへのアクセスを拒否しました。しばらくしてからもう一度お試しください。"
                     }
                 }
             },

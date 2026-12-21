@@ -477,7 +477,8 @@
                         "LicenceError": "Die Liste der Lizenzen kann nicht abgerufen werden.",
                         "RateLimitExceeded": "Du hast es zu oft versucht. Warte eine Weile und versuche es später erneut.",
                         "TokenRejected": "Dein Anmeldetoken wurde abgelehnt 😕 Bitte versuche es erneut.",
-                        "AccessDenied": "Der Zugang zu Steam wurde verweigert."
+                        "AccessDenied": "Der Zugang zu Steam wurde verweigert.",
+                        "ContentDenied": "Die Download-Server von Steam haben den Zugriff auf die Spieldateien verweigert. Bitte versuche es später erneut."
                     }
                 }
             },

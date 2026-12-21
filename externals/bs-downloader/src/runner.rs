@@ -3,6 +3,7 @@ use crate::{
     cm::{CmError, SteamConnection},
     content::{CdnAuthorization, ContentClient, ContentError, DepotDownload},
     protocol::{Command, Options, emit},
+    secret::Secret,
     transfer::{CancelToken, DownloadPhase},
 };
 use futures_util::future::BoxFuture;
@@ -11,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -44,10 +46,10 @@ pub async fn run(
         emit("Diagnostic", "SteamConnection", round + 1);
         let result = async {
             let mut cm = SteamConnection::connect(http.clone()).await.map_err(cm_error)?;
-            cm.log_on(&tokens.account_name, tokens.steam_id, &tokens.refresh_token, options.remember).await.map_err(cm_error)?;
+            cm.log_on(&tokens.account_name, tokens.steam_id, tokens.refresh_token.expose(), options.remember).await.map_err(cm_error)?;
             if !announced {
                 if handling.announce {
-                    emit("Session", "Authenticated", serde_json::json!({ "username": tokens.account_name, "refreshToken": tokens.refresh_token }));
+                    emit("Session", "Authenticated", Authenticated { username: &tokens.account_name, refresh_token: tokens.refresh_token.expose() });
                     hand_over(session, !crate::protocol::output_lost());
                 }
                 emit("Info", "SteamID", tokens.steam_id.to_string());
@@ -69,7 +71,7 @@ pub async fn run(
             };
             let authorization = DepotAuthorization {
                 cm: AsyncMutex::new(cm), app_id: options.app, depot_id: options.depot,
-                failure: Mutex::new(None),
+                failure: AuthorizationFailure::default(),
             };
             let plan = DepotDownload { depot_id: options.depot, manifest_id: manifest, request_code: code,
                 depot_key: key, servers, authorization: Some(&authorization),
@@ -77,12 +79,7 @@ pub async fn run(
             match download(&content, &plan, cancel, &progress).await {
                 Ok(()) => Ok(()),
                 Err(error) => {
-                    let authorization_failure = *authorization.failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let code = match error {
-                        // Preserve CM failures so transient authorization failures reconnect.
-                        ContentError::Http(401 | 403) => authorization_failure.unwrap_or_else(|| content_error(error)),
-                        _ => content_error(error),
-                    };
+                    let code = download_failure(error, authorization.failure.get());
                     if retryable(code) { emit("Diagnostic", "CDNRetry", code); }
                     Err(code)
                 }
@@ -99,6 +96,14 @@ pub async fn run(
         }
     }
     Err(last_error)
+}
+
+/// Borrows the token rather than copying it into a `serde_json::Value`, whose copy nothing wipes.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Authenticated<'a> {
+    username: &'a str,
+    refresh_token: &'a str,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -127,8 +132,8 @@ fn hand_over(session: &PendingSession, written: bool) {
 
 struct HeldToken {
     client: AuthClient,
-    refresh_token: String,
-    access_token: String,
+    refresh_token: Secret,
+    access_token: Secret,
 }
 
 /// A Steam session this process signed in that nobody else holds yet. It lives outside `run`
@@ -167,7 +172,7 @@ impl PendingSession {
         };
         match held
             .client
-            .revoke(&held.refresh_token, &held.access_token)
+            .revoke(held.refresh_token.expose(), held.access_token.expose())
             .await
         {
             Ok(()) => Revocation::Revoked,
@@ -202,34 +207,80 @@ struct DepotAuthorization {
     cm: AsyncMutex<SteamConnection>,
     app_id: u32,
     depot_id: u32,
-    failure: Mutex<Option<&'static str>>,
+    failure: AuthorizationFailure,
 }
 
 impl CdnAuthorization for DepotAuthorization {
     fn token<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
+            if self.failure.throttled() {
+                return None;
+            }
             emit(
                 "Diagnostic",
                 "CDNAuthorization",
                 serde_json::json!({"host": host}),
             );
-            match self
-                .cm
-                .lock()
-                .await
-                .cdn_auth(self.app_id, self.depot_id, host)
-                .await
-            {
+            let mut cm = self.cm.lock().await;
+            // Checked again under the lock: a request queued behind a throttled one must not
+            // follow it to Steam.
+            if self.failure.throttled() {
+                return None;
+            }
+            match cm.cdn_auth(self.app_id, self.depot_id, host).await {
                 Ok(token) => Some(token),
                 Err(error) => {
-                    *self
-                        .failure
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cm_error(error));
+                    self.failure.record(cm_error(error));
                     None
                 }
             }
         })
+    }
+}
+
+const THROTTLED: &str = "RateLimitExceeded";
+
+/// The CM failure behind refused CDN tokens. Throttling is sticky: once Steam has throttled a
+/// token request, no later failure replaces it and no further token is requested from any
+/// server, and it decides how the run ends, so neither another server nor another round adds
+/// to the limit on the account.
+#[derive(Default)]
+struct AuthorizationFailure(Mutex<Option<&'static str>>);
+
+impl AuthorizationFailure {
+    fn record(&self, code: &'static str) {
+        let mut failure = self.lock();
+        if *failure != Some(THROTTLED) {
+            *failure = Some(code);
+        }
+    }
+
+    fn throttled(&self) -> bool {
+        self.get() == Some(THROTTLED)
+    }
+
+    fn get(&self) -> Option<&'static str> {
+        *self.lock()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<&'static str>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The code a failed download ends the round with.
+fn download_failure(error: ContentError, authorization: Option<&'static str>) -> &'static str {
+    let unauthorized = matches!(error, ContentError::Http(401 | 403));
+    // Mapped first, so its diagnostic is still emitted when throttling decides the outcome.
+    let content = content_error(error);
+    match authorization {
+        // Whatever the download failed with last, throttling ends the run.
+        Some(THROTTLED) => THROTTLED,
+        // Preserve CM failures so transient authorization failures reconnect.
+        Some(code) if unauthorized => code,
+        _ => content,
     }
 }
 
@@ -342,7 +393,11 @@ pub(crate) async fn authenticate_with_client(
             return Err("InvalidCredentials");
         }
         client
-            .begin_credentials(&options.username, &options.password, options.remember)
+            .begin_credentials(
+                &options.username,
+                options.password.expose(),
+                options.remember,
+            )
             .await
     }
     .map_err(auth_error)?;
@@ -367,14 +422,7 @@ pub(crate) async fn authenticate_with_client(
             _ => None,
         });
     if let Some(kind) = code_kind {
-        notify(
-            if kind == GuardType::EmailCode {
-                "Guard"
-            } else {
-                "2FA"
-            },
-            "",
-        );
+        notify(code_prompt(kind), "");
     } else if mobile_approval {
         notify("MobileApp", "");
     } else if !options.qr && !confirmations.contains(&GuardType::None) {
@@ -383,20 +431,48 @@ pub(crate) async fn authenticate_with_client(
     let expires = tokio::time::Instant::now() + Duration::from_secs(300);
     let mut next_poll = tokio::time::Instant::now() + session.polling_interval();
     let mut failures = 0;
+    let mut codes = 0;
+    // The codes already sent, so the same one never reaches Steam twice.
+    let mut submitted: Vec<Zeroizing<String>> = Vec::new();
+    let mut accepted = false;
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(expires) => return Err("ConnectionTimeout"),
             command = input.recv() => match command {
-                Some(Command::Input { value }) => {
+                // Once Steam has accepted a code, further input is ignored: one submission per
+                // code the user typed, and none after the one that worked.
+                Some(Command::Input { value }) if !accepted => {
                     let kind = code_kind.ok_or("NotAllowed")?;
-                    client.submit_guard(&session, &value, kind).await.map_err(auth_error)?;
+                    codes += 1;
+                    let code = Zeroizing::new(value.expose().trim().to_ascii_uppercase());
+                    // A local comparison of the user's own codes, with no remote observer, so
+                    // its timing doesn't matter.
+                    let result = if submitted.iter().any(|earlier| **earlier == *code) {
+                        Err(AuthError::GuardRejected)
+                    } else {
+                        let result = client.submit_guard(&session, &code, kind).await;
+                        submitted.push(code);
+                        result
+                    };
+                    match result {
+                        Ok(()) => accepted = true,
+                        // A mistyped code leaves the auth session open, so ask the user for
+                        // another, as SteamKit and node-steam-session do; nothing is resent on
+                        // its own. Sending the same prompt again reopens the host's code dialog.
+                        // Every other failure, throttling included, ends the login at once.
+                        Err(AuthError::GuardRejected) if codes < GUARD_CODE_ATTEMPTS => notify(code_prompt(kind), ""),
+                        Err(error) => return Err(auth_error(error)),
+                    }
                 }
+                Some(Command::Input { .. }) => {}
                 _ => return Err("NotCompleted"),
             },
             _ = tokio::time::sleep_until(next_poll) => {
                 match client.poll(&mut session).await {
                     Ok(Some(tokens)) => return Ok(tokens),
                     Ok(None) => failures = 0,
+                    // Only the failures retried before; a Steam answer such as Busy or
+                    // ServiceUnavailable ends the login instead of adding polls.
                     Err(AuthError::Network | AuthError::Http { status: 500..=599 }) if failures < 3 => failures += 1,
                     Err(error) => return Err(auth_error(error)),
                 }
@@ -410,15 +486,31 @@ pub(crate) async fn authenticate_with_client(
     }
 }
 
+/// Wrong Steam Guard codes accepted in one login, the last one included.
+const GUARD_CODE_ATTEMPTS: u32 = 3;
+
+fn code_prompt(kind: GuardType) -> &'static str {
+    if kind == GuardType::EmailCode {
+        "Guard"
+    } else {
+        "2FA"
+    }
+}
+
 fn auth_error(error: AuthError) -> &'static str {
     match error {
         AuthError::CredentialsRejected
         | AuthError::InvalidCredentialsInput
         | AuthError::GuardRejected => "InvalidCredentials",
         AuthError::Expired => "TokenRejected",
-        AuthError::Network | AuthError::Http { .. } => "ConnectionError",
-        AuthError::RateLimited => "ConnectionTimeout",
-        _ => "NotAllowed",
+        AuthError::Network | AuthError::Unavailable | AuthError::Http { .. } => "ConnectionError",
+        AuthError::RateLimited => "RateLimitExceeded",
+        AuthError::Steam { result: 15 } => "AccessDenied",
+        // Steam's answer didn't fit what this client expects: a bug to report, not a refusal.
+        AuthError::Protocol => "SteamLib",
+        AuthError::UnsupportedConfirmation
+        | AuthError::AgreementRequired
+        | AuthError::Steam { .. } => "NotAllowed",
     }
 }
 
@@ -431,12 +523,48 @@ fn cm_error(error: CmError) -> &'static str {
             result: 5 | 63 | 65 | 85 | 88,
             ..
         } => "TokenRejected",
-        CmError::Rejected { action, .. } if action.ends_with("manifest") => "NoManifestCode",
-        CmError::Rejected { result: 15, .. } => "AccessDenied",
+        // Revoked, Expired, InvalidSignature: a token Steam no longer accepts at sign-in, as
+        // DepotDownloader's Steam3Session treats them.
         CmError::Rejected {
-            result: 9 | 16 | 20 | 25 | 84,
+            action: "backend.steam.cm.action.signIn",
+            result: 26 | 27 | 121,
+        } => "TokenRejected",
+        // Throttling ends the run at once: reconnecting and signing in again would add to the
+        // limit on the account.
+        CmError::Rejected { result, .. } if crate::throttling(result) => THROTTLED,
+        // Each CM round signs in again, so at sign-in only FileNotFound, Timeout and
+        // ServiceUnavailable (retried before this fork's changes) and TryAnotherCM (Steam asking
+        // for another server, as DepotDownloader handles it) lead to another sign-in. A
+        // transport error in a reply carries the action of the request it answers, so one in
+        // the logon's reply counts as a sign-in failure.
+        CmError::Rejected {
+            action: "backend.steam.cm.action.signIn",
+            result: 9 | 16 | 20 | 48,
+        } => "ConnectionError",
+        // Any other transient answer there ends the run without another sign-in, and without
+        // the host forgetting a session that may still work.
+        CmError::Rejected {
+            action: "backend.steam.cm.action.signIn",
+            result: 2 | 3 | 10 | 35 | 36 | 37 | 38 | 55,
+        } => "NotCompleted",
+        // After sign-in, NoConnection, FileNotFound, Busy, Timeout, ServiceUnavailable,
+        // ConnectFailed, HandshakeFailed, IOFailure, RemoteDisconnect, TryAnotherCM,
+        // RemoteCallFailed and Fail say nothing about the account. They feed only the existing
+        // bounded CM rounds in `run`; reporting them as a refusal would make the host forget a
+        // working session.
+        CmError::Rejected {
+            action:
+                "backend.steam.cm.action.depot"
+                | "backend.steam.cm.action.manifest"
+                | "backend.steam.cm.action.contentRequest",
+            result: 2,
+        } => "ConnectionError",
+        CmError::Rejected {
+            result: 3 | 9 | 10 | 16 | 20 | 35 | 36 | 37 | 38 | 48 | 55,
             ..
         } => "ConnectionError",
+        CmError::Rejected { action, .. } if action.ends_with("manifest") => "NoManifestCode",
+        CmError::Rejected { result: 15, .. } => "AccessDenied",
         CmError::Rejected { .. } => "NotAllowed",
         CmError::Protocol(_) => "SteamLib",
     }
@@ -449,7 +577,9 @@ fn content_error(error: ContentError) -> &'static str {
     match error {
         ContentError::Network => "ConnectionError",
         ContentError::Http(401) => "401",
-        ContentError::Http(403) => "AccessDenied",
+        // A CDN's refusal, not Steam's verdict on the account: kept apart from AccessDenied so
+        // the host doesn't forget a working session over it.
+        ContentError::Http(403) => "ContentDenied",
         ContentError::Http(404) => "404",
         ContentError::Http(_) => "ConnectionError",
         ContentError::InvalidData(_)
@@ -523,8 +653,8 @@ mod progress_tests {
         let tokens = AuthTokens {
             account_name: "fixture-user".into(),
             steam_id: 76_561_197_960_265_729,
-            refresh_token: "fixture-refresh".into(),
-            access_token: "fixture-access".into(),
+            refresh_token: String::from("fixture-refresh").into(),
+            access_token: String::from("fixture-access").into(),
         };
         let session = PendingSession::default();
         assert!(matches!(session.revoke().await, Revocation::NotNeeded));
@@ -536,5 +666,157 @@ mod progress_tests {
         hand_over(&session, true);
         assert!(session.lock().is_none());
         assert!(matches!(session.revoke().await, Revocation::NotNeeded));
+    }
+
+    #[test]
+    fn the_session_line_keeps_the_hosts_field_names() {
+        let line = serde_json::to_value(Authenticated {
+            username: "fixture-user",
+            refresh_token: "fixture-refresh",
+        })
+        .unwrap();
+        assert_eq!(
+            line,
+            serde_json::json!({ "username": "fixture-user", "refreshToken": "fixture-refresh" })
+        );
+    }
+
+    #[test]
+    fn rate_limits_and_protocol_faults_are_reported_as_such() {
+        assert_eq!(auth_error(AuthError::RateLimited), "RateLimitExceeded");
+        assert_eq!(auth_error(AuthError::Unavailable), "ConnectionError");
+        assert_eq!(auth_error(AuthError::Protocol), "SteamLib");
+        assert_eq!(auth_error(AuthError::Steam { result: 15 }), "AccessDenied");
+        assert_eq!(auth_error(AuthError::Steam { result: 2 }), "NotAllowed");
+        assert_eq!(auth_error(AuthError::GuardRejected), "InvalidCredentials");
+        let rejected = |action, result| CmError::Rejected { action, result };
+        for (error, code) in [
+            (rejected("backend.steam.cm.action.signIn", 84), "RateLimitExceeded"),
+            (rejected("backend.steam.cm.action.manifest", 87), "RateLimitExceeded"),
+            (rejected("backend.steam.cm.action.signIn", 88), "TokenRejected"),
+            (rejected("backend.steam.cm.action.signIn", 27), "TokenRejected"),
+            (rejected("backend.steam.cm.action.signIn", 121), "TokenRejected"),
+            (rejected("backend.steam.cm.action.manifest", 15), "NoManifestCode"),
+            (rejected("backend.steam.cm.action.depot", 15), "AccessDenied"),
+            (rejected("backend.steam.cm.action.depot", 27), "NotAllowed"),
+            (rejected("backend.steam.cm.action.contentRequest", 7), "NotAllowed"),
+            (rejected("backend.steam.cm.action.depot", 2), "ConnectionError"),
+            (rejected("backend.steam.cm.action.manifest", 2), "ConnectionError"),
+            (rejected("backend.steam.cm.action.contentRequest", 2), "ConnectionError"),
+        ] {
+            assert_eq!(cm_error(error), code);
+        }
+        // A transport error carries the action of the request it answers, so these are all the
+        // actions a CM failure can name.
+        let sign_in = ["backend.steam.cm.action.signIn"];
+        let after_sign_in = [
+            "backend.steam.cm.action.depot",
+            "backend.steam.cm.action.manifest",
+            "backend.steam.cm.action.contentRequest",
+        ];
+        let actions: Vec<_> = sign_in
+            .iter()
+            .chain(&after_sign_in)
+            .chain(&["backend.steam.cm.action.loggedOff"])
+            .copied()
+            .collect();
+        // After sign-in, transient answers feed the existing CM rounds. Every service call,
+        // the manifest request code's included, reports its failures as contentRequest; the
+        // manifest action only names a code of zero.
+        for result in [2, 3, 9, 10, 16, 20, 35, 36, 37, 38, 48, 55] {
+            for action in after_sign_in {
+                let code = cm_error(rejected(action, result));
+                assert_eq!(code, "ConnectionError", "{action} {result}");
+                assert!(retryable(code));
+            }
+        }
+        // At sign-in only these lead to another sign-in; the rest end the run without the host
+        // forgetting the session.
+        for action in sign_in {
+            for result in [9, 16, 20, 48] {
+                assert_eq!(cm_error(rejected(action, result)), "ConnectionError", "{action} {result}");
+            }
+            for result in [2, 3, 10, 35, 36, 37, 38, 55] {
+                let code = cm_error(rejected(action, result));
+                assert_eq!(code, "NotCompleted", "{action} {result}");
+                assert!(!retryable(code));
+            }
+        }
+        // Throttling is never transient: it ends the run at once, without another sign-in.
+        for result in [25, 84, 87, 95, 96, 97, 131] {
+            for &action in &actions {
+                assert_eq!(cm_error(rejected(action, result)), "RateLimitExceeded", "{action} {result}");
+            }
+        }
+        assert!(!retryable("RateLimitExceeded"));
+        // Dropped connections and timeouts still feed the existing CM rounds.
+        assert_eq!(cm_error(CmError::Disconnected), "ConnectionError");
+        assert_eq!(cm_error(CmError::Timeout), "ConnectionTimeout");
+        assert!(retryable("ConnectionError") && retryable("ConnectionTimeout"));
+    }
+
+    #[test]
+    fn cdn_token_throttling_is_sticky_and_decides_the_outcome() {
+        let failure = AuthorizationFailure::default();
+        failure.record("ConnectionError");
+        assert!(!failure.throttled());
+        assert_eq!(
+            download_failure(ContentError::Http(403), failure.get()),
+            "ConnectionError"
+        );
+        failure.record(cm_error(CmError::Rejected {
+            action: "backend.steam.cm.action.contentRequest",
+            result: 84,
+        }));
+        // A later failure, such as a dropped connection, can't turn throttling into a retry.
+        failure.record(cm_error(CmError::Disconnected));
+        assert!(failure.throttled());
+        assert_eq!(failure.get(), Some("RateLimitExceeded"));
+        for error in [
+            ContentError::Http(403),
+            ContentError::Http(401),
+            ContentError::Network,
+            ContentError::Http(503),
+        ] {
+            let code = download_failure(error, failure.get());
+            assert_eq!(code, "RateLimitExceeded");
+            assert!(!retryable(code));
+        }
+        assert_eq!(download_failure(ContentError::Network, None), "ConnectionError");
+    }
+
+    #[tokio::test]
+    async fn no_cdn_token_is_requested_once_steam_has_throttled_one() {
+        async fn requests_sent(throttled: bool) -> (usize, Option<&'static str>) {
+            let (cm, sent) = SteamConnection::detached();
+            let authorization = DepotAuthorization {
+                cm: AsyncMutex::new(cm),
+                app_id: 620980,
+                depot_id: 620981,
+                failure: AuthorizationFailure::default(),
+            };
+            if throttled {
+                authorization.failure.record(THROTTLED);
+            }
+            assert!(authorization.token("cdn.example").await.is_none());
+            // Lets the counting task drain anything that was sent.
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            (
+                sent.load(std::sync::atomic::Ordering::SeqCst),
+                authorization.failure.get(),
+            )
+        }
+        // Unthrottled, the token request goes to the CM, and its failure is recorded.
+        assert_eq!(requests_sent(false).await, (1, Some("ConnectionError")));
+        assert_eq!(requests_sent(true).await, (0, Some(THROTTLED)));
+    }
+
+    #[test]
+    fn a_cdn_refusal_is_not_reported_as_steam_denying_the_account() {
+        assert_eq!(content_error(ContentError::Http(403)), "ContentDenied");
+        assert_ne!(content_error(ContentError::Http(403)), "AccessDenied");
+        assert!(!retryable("ContentDenied"));
     }
 }

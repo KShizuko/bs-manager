@@ -477,7 +477,8 @@
                         "LicenceError": "라이센스 목록을 가져올 수 없습니다.",
                         "RateLimitExceeded": "너무 많이 시도하셨습니다. 잠시 후에 다시 시도하세요.",
                         "TokenRejected": "로그인 토큰이 거부되었습니다 😕 다시 시도하세요.",
-                        "AccessDenied": "Steam 접근이 거부되었습니다."
+                        "AccessDenied": "Steam 접근이 거부되었습니다.",
+                        "ContentDenied": "Steam 다운로드 서버가 게임 파일에 대한 접근을 거부했습니다. 잠시 후 다시 시도하세요."
                     }
                 }
             },

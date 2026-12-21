@@ -1,3 +1,5 @@
+use zeroize::Zeroize;
+
 #[derive(Clone, PartialEq, prost::Message)]
 pub(super) struct PasswordKeyRequest {
     #[prost(string, tag = "1")]
@@ -39,6 +41,7 @@ pub(super) struct Confirmation {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+#[prost(skip_debug)]
 pub(super) struct BeginQrResponse {
     #[prost(uint64, tag = "1")]
     pub client_id: u64,
@@ -53,6 +56,7 @@ pub(super) struct BeginQrResponse {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+#[prost(skip_debug)]
 pub(super) struct BeginCredentialsRequest {
     #[prost(string, tag = "2")]
     pub account_name: String,
@@ -72,6 +76,7 @@ pub(super) struct BeginCredentialsRequest {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+#[prost(skip_debug)]
 pub(super) struct BeginCredentialsResponse {
     #[prost(uint64, tag = "1")]
     pub client_id: u64,
@@ -88,6 +93,7 @@ pub(super) struct BeginCredentialsResponse {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+#[prost(skip_debug)]
 pub(super) struct GuardRequest {
     #[prost(uint64, tag = "1")]
     pub client_id: u64,
@@ -106,6 +112,7 @@ pub(super) struct GuardResponse {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+#[prost(skip_debug)]
 pub(super) struct PollRequest {
     #[prost(uint64, tag = "1")]
     pub client_id: u64,
@@ -114,6 +121,7 @@ pub(super) struct PollRequest {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+#[prost(skip_debug)]
 pub(super) struct PollResponse {
     #[prost(uint64, tag = "1")]
     pub new_client_id: u64,
@@ -130,11 +138,57 @@ pub(super) struct PollResponse {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
+#[prost(skip_debug)]
 pub(super) struct TokenRevokeRequest {
     #[prost(string, tag = "1")]
     pub token: String,
     #[prost(int32, optional, tag = "2")]
     pub revoke_action: Option<i32>,
+}
+
+// These carry the password's ciphertext, a Steam Guard code, the auth session's request ID or a
+// Steam token, so their Debug shows none of their fields.
+crate::secret::redacted_debug!(
+    BeginQrResponse,
+    BeginCredentialsRequest,
+    BeginCredentialsResponse,
+    GuardRequest,
+    PollRequest,
+    PollResponse,
+    TokenRevokeRequest,
+);
+
+// Requests built with these are wrapped in `Zeroizing`, so the credential is wiped on drop,
+// cancellation included. The responses' request IDs move into `AuthSession`, which wipes them.
+impl Zeroize for BeginCredentialsRequest {
+    fn zeroize(&mut self) {
+        self.encrypted_password.zeroize();
+    }
+}
+
+impl Zeroize for GuardRequest {
+    fn zeroize(&mut self) {
+        self.code.zeroize();
+    }
+}
+
+impl Zeroize for PollRequest {
+    fn zeroize(&mut self) {
+        self.request_id.zeroize();
+    }
+}
+
+impl Zeroize for PollResponse {
+    fn zeroize(&mut self) {
+        self.refresh_token.zeroize();
+        self.access_token.zeroize();
+    }
+}
+
+impl Zeroize for TokenRevokeRequest {
+    fn zeroize(&mut self) {
+        self.token.zeroize();
+    }
 }
 
 #[derive(Clone, PartialEq, prost::Message)]

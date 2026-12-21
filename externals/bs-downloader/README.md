@@ -60,7 +60,15 @@ The first command is:
 `manifest` is a decimal string to preserve all 64 bits in JavaScript. Alternatively,
 send a saved `refreshToken`, or `qr: true`. `remember: true` asks to keep the Steam
 session for later downloads; it is false when missing. Guard replies use
-`{"command":"input","value":"ABCDE"}`. `{"command":"cancel"}` or stdin EOF
+`{"command":"input","value":"ABCDE"}`. If Steam refuses a code as mistyped
+(InvalidLoginAuthCode for an email code, TwoFactorCodeMismatch for an authenticator code, as
+SteamKit and node-steam-session handle it) or it isn't five letters or digits (refused without
+asking Steam, but still one of the three attempts), the same `Info/Guard` or `Info/2FA` prompt
+is sent again, up to three codes per login; the third wrong code, and every other failure, ends
+the login. Each code the user types is sent at most once:
+nothing is resent on its own, a code typed again (after trimming and uppercasing) counts as
+wrong without reaching Steam, and input after Steam accepted a code is ignored. Throttling at
+any point ends the login at once. `{"command":"cancel"}` or stdin EOF
 cancels network and disk work. The host waits for exit before starting a replacement
 process and force-terminates an unresponsive process after five seconds.
 
@@ -68,7 +76,32 @@ Every response has `version`, `type`, `subType` and `data`. Info/Error/Warning e
 map to the existing frontend contract. `Session/Authenticated` carries the refresh
 token, is sent only with `remember: true` and is consumed only by the Electron
 backend. Diagnostic events identify authentication, CM, authorization
-and CDN failures without logging passwords, tokens or QR challenges.
+and CDN failures without logging passwords, tokens or QR challenges. `Info/QRCode` carries the
+challenge URL in its parsed, normalized form; it must be `https://s.team/q/...` with no user,
+password, non-default port, query or fragment.
+
+Error codes are all in the host's allow-list (`DepotDownloaderErrorEvent`) and translated.
+Nothing here may put the Steam account at risk, so no authentication call is retried on its own
+and throttling is never mistaken for a transient failure. Steam's throttling answers
+(LimitExceeded, RateLimitExceeded, AccountLoginDeniedThrottle, AccountLimitExceeded,
+AccountActivityLimitExceeded, PhoneActivityLimitExceeded, TryLater) end the run at once with
+`Error/RateLimitExceeded`, from the authentication API and the CM alike, including a CM logoff
+(ClientLoggedOff) carrying one, even one that arrives between requests; any other logoff is a
+disconnection. Once a CDN token request
+has been throttled, no further token is requested from any server, and the run ends with
+`RateLimitExceeded` whatever the download failed with last. NoConnection, Busy,
+Timeout and ServiceUnavailable from the authentication API end the login as `ConnectionError`.
+After the CM sign-in, Fail, NoConnection, FileNotFound, Busy, Timeout, ServiceUnavailable,
+ConnectFailed, HandshakeFailed, IOFailure, RemoteDisconnect, TryAnotherCM and RemoteCallFailed
+are `ConnectionError` and feed only the existing three connection rounds (2 s and 4 s apart),
+each of which signs in again. At the sign-in itself (a transport error in the logon's reply
+included) only FileNotFound, Timeout, ServiceUnavailable and TryAnotherCM do; the other
+transient answers end the run with `NotCompleted`, which neither retries nor makes the host
+forget the session. A transport error in any other reply counts as a failure of that request.
+A sign-in refused with Revoked, Expired or InvalidSignature is `TokenRejected`, as
+DepotDownloader treats them. A CDN's HTTP 403 is `ContentDenied`, kept apart from Steam's
+`AccessDenied` because it says nothing about the account. An answer the downloader can't parse
+is `SteamLib`.
 
 Success requires both `Info/Finished` and exit code zero. An unexpected process
 exit, malformed response or unfinished output is an error. BSManager writes final
@@ -112,10 +145,25 @@ revoked too. The host only asks for `remember` when safeStorage can keep the
 token. A token that Steam issues at the instant of a cancel, or that fails the poll
 response's checks, is not revoked either; it never leaves the process.
 
+A saved `refreshToken` is checked before use: its JWT must name an individual Steam ID, include
+the `client` audience and not expire within the next minute (`exp`). Otherwise the run ends with
+`Error/TokenRejected` before connecting, and the host asks the user to sign in again. The
+signature is left to Steam.
+
 HTTPS authentication, CM WebSockets and CDN requests share a proxy-aware HTTP
 transport. It inherits HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY, including
 their lowercase forms. The host also forwards BSManager's configured Windows
 proxy. HTTP(S) and SOCKS proxies are supported. TLS verification remains enabled.
+
+CM requests are sequential, and the connection queues only the reply to the latest one,
+recognised by its type and job ID (the logon's by type alone). Everything else a CM sends is
+dropped, a queued reply is a copy of at most 1 MiB, and at most four replies are queued, so
+whatever a CM sends, the queue holds at most 4 MiB. The replies used here are far smaller: a
+logon response, a depot key, a manifest request code, a CDN token, or up to 30 CDN server
+entries of a few hundred bytes each. A larger reply, or a fifth one, ends the run as
+`SteamLib`, without another round: the queue keeps one more entry free for the closing error,
+so it isn't lost and mistaken for a dropped connection.
+Each WebSocket message is still decoded up to 32 MiB, decompressed content included.
 
 The CM login supplies the regional cell ID used for Steam's CDN list. Each depot
 spreads its requests over all eligible HTTPS mirrors, measures their response
@@ -130,6 +178,31 @@ the engine can reconnect to Steam up to three times. Verified partial content su
 This improves recovery from individual inaccessible CDNs. It does not guarantee
 connectivity where Steam authentication or the CM directory itself is blocked;
 real network tests in China are still required.
+
+## Credentials in memory
+
+The password, Steam Guard codes, refresh and access tokens and the auth session's request ID are
+wiped from memory with `zeroize` when they are dropped, and the structs and protobuf messages
+that hold them print no credential through `Debug`. That covers the stdin line that carried
+them (read into a buffer sized for the longest command, so it never reallocates), the decoded
+commands, the encoded authentication requests and responses, the CM logon message, the token
+handed to the host and the `Session/Authenticated` line written to stdout. Wiping is best effort
+and can't reach copies made outside this code:
+
+- the standard library's stdin and stdout buffers, and the OS pipes;
+- serde_json's scratch buffer for a JSON string containing escape sequences;
+- reqwest's request body and URL (the access token for `RevokeToken` travels in the query), the
+  HTTP response chunks, and the WebSocket and TLS buffers the CM logon frame passes through;
+- CDN tokens and depot keys, which are short-lived and not account credentials;
+- the host process, which holds the password and token in JavaScript strings.
+
+Memory isn't locked (no `mlock`), so the OS may swap a credential out before it is wiped. Drop
+doesn't run on `std::process::exit` or an aborting panic: main exits that way when the host has
+stopped reading, after revoking the session, and the stdin reader thread's current line is not
+wiped then. The credential types implement neither `PartialEq` nor a printing `Debug`; the
+protobuf messages derive `PartialEq` for tests. The only comparison of credentials is a new
+Steam Guard code against the user's earlier ones, a local check with no remote observer, so its
+timing doesn't matter.
 
 ## Files and limits
 

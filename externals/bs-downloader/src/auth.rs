@@ -3,17 +3,22 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose};
 use prost::Message;
 use reqwest::{Client, Method};
 use rsa::{BigUint, Pkcs1v15Encrypt, RsaPublicKey, rand_core::OsRng, traits::PublicKeyParts};
 use thiserror::Error;
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::secret::Secret;
 
 const AUTH_API: &str = "https://api.steampowered.com/IAuthenticationService";
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
 const MAX_TOKEN_BYTES: usize = 32_768;
+// A saved token this close to its expiry would lapse during the CM logon.
+const TOKEN_EXPIRY_MARGIN_SECONDS: u64 = 60;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 // Connection included, so a revocation after a cancel fits in the host's five-second kill window.
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(4);
@@ -38,6 +43,9 @@ pub enum AuthError {
     Expired,
     #[error("steam.auth.rateLimited")]
     RateLimited,
+    /// Steam is temporarily unable to answer. Reported as a connection problem, not retried.
+    #[error("steam.auth.unavailable")]
+    Unavailable,
     #[error("steam.auth.agreementRequired")]
     AgreementRequired,
     #[error("steam.auth.network")]
@@ -104,29 +112,57 @@ impl AuthSession {
         self.interval
     }
 }
+
+impl Drop for AuthSession {
+    // With the client ID, the request ID is all PollAuthSessionStatus needs to hand out tokens.
+    fn drop(&mut self) {
+        self.request_id.zeroize();
+    }
+}
+
 pub struct AuthTokens {
     pub account_name: String,
     pub steam_id: u64,
-    pub refresh_token: String,
+    pub refresh_token: Secret,
     /// Empty when restored from a saved session; used only to revoke a fresh login.
-    pub access_token: String,
+    pub access_token: Secret,
 }
 
 impl AuthTokens {
-    pub fn restore(account_name: String, refresh_token: String) -> Result<Self, AuthError> {
+    pub fn restore(account_name: String, refresh_token: Secret) -> Result<Self, AuthError> {
+        Self::restore_at(account_name, refresh_token, SystemTime::now())
+    }
+
+    fn restore_at(
+        account_name: String,
+        refresh_token: Secret,
+        now: SystemTime,
+    ) -> Result<Self, AuthError> {
         if account_name.is_empty() || account_name.len() > 256 {
             return Err(AuthError::Protocol);
         }
-        let steam_id = steam_id_from_refresh_token(&refresh_token)?;
+        let claims = token_claims(refresh_token.expose())?;
+        let steam_id = steam_id_from_claims(&claims)?;
+        // A saved token that has expired, or isn't a Steam client session, would only be refused
+        // at the CM after a connection was spent on it. The host signs in again either way.
+        if !saved_session_usable(&claims, now) {
+            return Err(AuthError::Expired);
+        }
         Ok(Self {
             account_name,
             steam_id,
             refresh_token,
-            access_token: String::new(),
+            access_token: Secret::default(),
         })
     }
 }
+
 pub fn steam_id_from_refresh_token(token: &str) -> Result<u64, AuthError> {
+    steam_id_from_claims(&token_claims(token)?)
+}
+
+/// The JWT's claims. The signature isn't checked here: Steam checks it at the CM logon.
+fn token_claims(token: &str) -> Result<serde_json::Value, AuthError> {
     if token.len() > MAX_TOKEN_BYTES {
         return Err(AuthError::Protocol);
     }
@@ -137,18 +173,41 @@ pub fn steam_id_from_refresh_token(token: &str) -> Result<u64, AuthError> {
     if header.is_empty() || signature.is_empty() || components.next().is_some() {
         return Err(AuthError::Protocol);
     }
-    let payload = general_purpose::URL_SAFE_NO_PAD
-        .decode(payload)
-        .map_err(|_| AuthError::Protocol)?;
-    let claims: serde_json::Value =
-        serde_json::from_slice(&payload).map_err(|_| AuthError::Protocol)?;
-    let steam_id = claims
+    let payload = Zeroizing::new(
+        general_purpose::URL_SAFE_NO_PAD
+            .decode(payload)
+            .map_err(|_| AuthError::Protocol)?,
+    );
+    serde_json::from_slice(&payload).map_err(|_| AuthError::Protocol)
+}
+
+fn steam_id_from_claims(claims: &serde_json::Value) -> Result<u64, AuthError> {
+    claims
         .get("sub")
         .and_then(serde_json::Value::as_str)
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| valid_individual_steam_id(*value))
-        .ok_or(AuthError::Protocol)?;
-    Ok(steam_id)
+        .ok_or(AuthError::Protocol)
+}
+
+/// CM logon needs the "client" audience, as node-steam-session requires of SteamClient tokens.
+/// A clock set before 1970 reads as the epoch rather than failing the check.
+fn saved_session_usable(claims: &serde_json::Value, now: SystemTime) -> bool {
+    let client = match claims.get("aud") {
+        Some(serde_json::Value::String(audience)) => audience == "client",
+        Some(serde_json::Value::Array(audiences)) => audiences
+            .iter()
+            .any(|audience| audience.as_str() == Some("client")),
+        _ => false,
+    };
+    let now = now
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let live = claims
+        .get("exp")
+        .and_then(serde_json::Value::as_u64)
+        .is_some_and(|expiry| expiry > now.saturating_add(TOKEN_EXPIRY_MARGIN_SECONDS));
+    client && live
 }
 
 fn valid_individual_steam_id(value: u64) -> bool {
@@ -215,24 +274,24 @@ impl AuthClient {
                 false,
             )
             .await?;
-        let encrypted_password = encrypt_password(password, &key)?;
+        let request = Zeroizing::new(wire::BeginCredentialsRequest {
+            account_name: account_name.into(),
+            encrypted_password: encrypt_password(password, &key)?,
+            encryption_timestamp: key.timestamp,
+            remember_login: remember,
+            persistence: Some(if remember {
+                PERSISTENCE_PERSISTENT
+            } else {
+                PERSISTENCE_EPHEMERAL
+            }),
+            website: "Client".into(),
+            device: Some(device_details()),
+        });
         let response: wire::BeginCredentialsResponse = self
             .call(
                 Method::POST,
                 "BeginAuthSessionViaCredentials",
-                &wire::BeginCredentialsRequest {
-                    account_name: account_name.into(),
-                    encrypted_password,
-                    encryption_timestamp: key.timestamp,
-                    remember_login: remember,
-                    persistence: Some(if remember {
-                        PERSISTENCE_PERSISTENT
-                    } else {
-                        PERSISTENCE_EPHEMERAL
-                    }),
-                    website: "Client".into(),
-                    device: Some(device_details()),
-                },
+                &*request,
                 false,
             )
             .await?;
@@ -268,16 +327,17 @@ impl AuthClient {
         if code.len() != 5 || !code.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return Err(AuthError::GuardRejected);
         }
+        let request = Zeroizing::new(wire::GuardRequest {
+            client_id: session.client_id,
+            steam_id,
+            code: code.to_ascii_uppercase(),
+            kind: kind_value,
+        });
         let response: wire::GuardResponse = self
             .call(
                 Method::POST,
                 "UpdateAuthSessionWithSteamGuardCode",
-                &wire::GuardRequest {
-                    client_id: session.client_id,
-                    steam_id,
-                    code: code.to_ascii_uppercase(),
-                    kind: kind_value,
-                },
+                &*request,
                 true,
             )
             .await?;
@@ -288,16 +348,12 @@ impl AuthClient {
         if session.completed {
             return Err(AuthError::Expired);
         }
+        let request = Zeroizing::new(wire::PollRequest {
+            client_id: session.client_id,
+            request_id: session.request_id.clone(),
+        });
         let response: wire::PollResponse = self
-            .call(
-                Method::POST,
-                "PollAuthSessionStatus",
-                &wire::PollRequest {
-                    client_id: session.client_id,
-                    request_id: session.request_id.clone(),
-                },
-                false,
-            )
+            .call(Method::POST, "PollAuthSessionStatus", &*request, false)
             .await?;
         apply_poll_response(session, response)
     }
@@ -305,14 +361,15 @@ impl AuthClient {
     /// Ends a session this process signed in, so a download the user did not ask to remember
     /// leaves no usable session on the account.
     pub async fn revoke(&self, refresh_token: &str, access_token: &str) -> Result<(), AuthError> {
+        let request = Zeroizing::new(wire::TokenRevokeRequest {
+            token: refresh_token.into(),
+            revoke_action: Some(REVOKE_PERMANENT),
+        });
         let _: wire::TokenRevokeResponse = self
             .call_with_token(
                 Method::POST,
                 "RevokeToken",
-                &wire::TokenRevokeRequest {
-                    token: refresh_token.into(),
-                    revoke_action: Some(REVOKE_PERMANENT),
-                },
+                &*request,
                 false,
                 Some(access_token).filter(|token| !token.is_empty()),
                 REVOKE_TIMEOUT,
@@ -356,12 +413,14 @@ impl AuthClient {
         Request: Message,
         Response: Message + Default,
     {
+        // Requests carry the password's ciphertext, a Steam Guard code, the poll's request ID or
+        // a refresh token. Both encodings are sized exactly up front and wiped on drop; the copy
+        // reqwest makes for the request body is out of reach.
+        let encoded = Zeroizing::new(input.encode_to_vec());
+        let encoded = Zeroizing::new(general_purpose::STANDARD.encode(&*encoded));
         let fields = [
-            ("format", "protobuf_raw".to_owned()),
-            (
-                "input_protobuf_encoded",
-                general_purpose::STANDARD.encode(input.encode_to_vec()),
-            ),
+            ("format", "protobuf_raw"),
+            ("input_protobuf_encoded", encoded.as_str()),
         ];
         let request = self
             .http
@@ -439,10 +498,12 @@ fn encrypt_password(
     if password.len() > key.size().saturating_sub(11) {
         return Err(AuthError::InvalidCredentialsInput);
     }
-    let encrypted = key
-        .encrypt(&mut OsRng, Pkcs1v15Encrypt, password.as_bytes())
-        .map_err(|_| AuthError::Protocol)?;
-    Ok(general_purpose::STANDARD.encode(encrypted))
+    // Steam accepts the ciphertext as the password until its key's timestamp lapses.
+    let encrypted = Zeroizing::new(
+        key.encrypt(&mut OsRng, Pkcs1v15Encrypt, password.as_bytes())
+            .map_err(|_| AuthError::Protocol)?,
+    );
+    Ok(general_purpose::STANDARD.encode(&*encrypted))
 }
 
 fn make_session(
@@ -453,6 +514,8 @@ fn make_session(
     confirmations: Vec<wire::Confirmation>,
     interval: f32,
 ) -> Result<AuthSession, AuthError> {
+    // Wiped if the session is refused; otherwise moved into the session, which wipes it.
+    let mut request_id = Zeroizing::new(request_id);
     if client_id == 0
         || request_id.is_empty()
         || request_id.len() > 4096
@@ -482,7 +545,7 @@ fn make_session(
     }
     Ok(AuthSession {
         client_id,
-        request_id,
+        request_id: std::mem::take(&mut *request_id),
         steam_id,
         challenge_url,
         confirmations,
@@ -502,10 +565,14 @@ fn validate_challenge_url(value: String) -> Result<String, AuthError> {
         || !url.username().is_empty()
         || url.password().is_some()
         || url.port().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
     {
         return Err(AuthError::Protocol);
     }
-    Ok(value)
+    // The checked form, not the raw text: parsing drops tabs, newlines and surrounding spaces and
+    // lowercases the host, so what the host shows as a QR code is exactly what was checked.
+    Ok(url.into())
 }
 
 fn require_no_agreement(agreement_url: &str) -> Result<(), AuthError> {
@@ -521,9 +588,15 @@ fn check_result(result: i32, accept_duplicate: bool) -> Result<(), AuthError> {
         1 => Ok(()),
         29 if accept_duplicate => Ok(()),
         5 => Err(AuthError::CredentialsRejected),
+        // A mistyped code: InvalidLoginAuthCode for an email code, TwoFactorCodeMismatch for a
+        // mobile authenticator code (SteamKit AuthSession.cs, node-steam-session README).
         65 | 88 => Err(AuthError::GuardRejected),
         9 | 27 => Err(AuthError::Expired),
-        84 | 87 => Err(AuthError::RateLimited),
+        // Never retried, so nothing adds to the limit on the account.
+        result if crate::throttling(result) => Err(AuthError::RateLimited),
+        // NoConnection, Busy, Timeout, ServiceUnavailable: reported as a connection problem,
+        // and like every Steam answer not retried here.
+        3 | 10 | 16 | 20 => Err(AuthError::Unavailable),
         _ => Err(AuthError::Steam { result }),
     }
 }
@@ -532,12 +605,16 @@ fn apply_poll_response(
     session: &mut AuthSession,
     response: wire::PollResponse,
 ) -> Result<Option<AuthTokens>, AuthError> {
+    // Whatever isn't moved out below, such as an oversized access token, is wiped on return.
+    let mut response = Zeroizing::new(response);
     require_no_agreement(&response.agreement_url)?;
     if response.new_client_id != 0 {
         session.client_id = response.new_client_id;
     }
     if !response.new_challenge_url.is_empty() {
-        session.challenge_url = Some(validate_challenge_url(response.new_challenge_url)?);
+        session.challenge_url = Some(validate_challenge_url(std::mem::take(
+            &mut response.new_challenge_url,
+        ))?);
     }
     if response.refresh_token.is_empty() {
         return Ok(None);
@@ -556,14 +633,15 @@ fn apply_poll_response(
     session.challenge_url = None;
     // An unusable access token only means RevokeToken is sent without one.
     let access_token = if response.access_token.len() <= MAX_TOKEN_BYTES {
-        response.access_token
+        Secret::from(std::mem::take(&mut response.access_token))
     } else {
-        String::new()
+        Secret::default()
     };
+    // Taking the strings moves their buffers, so no unwiped copy of either token is made.
     Ok(Some(AuthTokens {
-        account_name: response.account_name,
+        account_name: std::mem::take(&mut response.account_name),
         steam_id,
-        refresh_token: response.refresh_token,
+        refresh_token: Secret::from(std::mem::take(&mut response.refresh_token)),
         access_token,
     }))
 }

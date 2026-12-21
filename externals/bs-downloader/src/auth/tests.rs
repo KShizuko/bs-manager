@@ -10,8 +10,16 @@ use super::*;
 
 const TEST_STEAM_ID: u64 = 76_561_197_960_265_729;
 
+// 2100-01-01T00:00:00Z.
+const FAR_FUTURE: u64 = 4_102_444_800;
+
 fn token(steam_id: u64) -> String {
-    let claims = format!(r#"{{"sub":"{steam_id}","aud":["client"]}}"#);
+    jwt(&format!(
+        r#"{{"sub":"{steam_id}","aud":["client","web","renew","derive"],"exp":{FAR_FUTURE}}}"#
+    ))
+}
+
+fn jwt(claims: &str) -> String {
     format!(
         "e30.{}.test-signature",
         general_purpose::URL_SAFE_NO_PAD.encode(claims)
@@ -71,7 +79,8 @@ fn tokens_are_routed_only_to_the_authenticated_steam_id() {
         .unwrap()
         .unwrap();
     assert_eq!(tokens.steam_id, TEST_STEAM_ID);
-    assert_eq!(tokens.access_token, "fixture-access");
+    assert_eq!(tokens.access_token.expose(), "fixture-access");
+    assert_eq!(tokens.refresh_token.expose(), token(TEST_STEAM_ID));
     assert!(session.completed);
     assert_eq!(session.request_id, [0, 0, 0]);
     assert!(session.challenge_url().is_none());
@@ -111,10 +120,33 @@ fn invalid_sessions_and_untrusted_qr_targets_are_rejected() {
         "https://s.team:444/q/1/2",
         "file:///q/1/2",
         "https://s.team/different-path",
+        "https://s.team/q/1/2?next=https://attacker.invalid",
+        "https://s.team/q/1/2?",
+        "https://s.team/q/1/2#fragment",
+        "https://s.team/q/1/2#",
     ] {
-        assert!(validate_challenge_url(url.into()).is_err());
+        assert!(validate_challenge_url(url.into()).is_err(), "{url}");
     }
-    assert!(validate_challenge_url("https://s.team/q/1/2".into()).is_ok());
+    assert_eq!(
+        validate_challenge_url("https://s.team/q/1/2".into()).unwrap(),
+        "https://s.team/q/1/2"
+    );
+}
+
+#[test]
+fn the_qr_url_is_emitted_in_its_checked_form() {
+    for raw in [
+        " https://S.TEAM/q/1/2 ",
+        "https://s.team/q/1/\n2",
+        "https://s.te\tam/q/1/2",
+        "HTTPS://s.team:443/q/1/2",
+    ] {
+        assert_eq!(
+            validate_challenge_url(raw.into()).unwrap(),
+            "https://s.team/q/1/2",
+            "{raw:?}"
+        );
+    }
 }
 
 #[test]
@@ -123,7 +155,12 @@ fn error_mapping_preserves_retry_and_expiration_semantics() {
     assert_eq!(check_result(88, false), Err(AuthError::GuardRejected));
     assert_eq!(check_result(5, false), Err(AuthError::CredentialsRejected));
     assert_eq!(check_result(27, false), Err(AuthError::Expired));
-    assert_eq!(check_result(84, false), Err(AuthError::RateLimited));
+    for throttled in [25, 84, 87, 95, 96, 97, 131] {
+        assert_eq!(check_result(throttled, false), Err(AuthError::RateLimited));
+    }
+    for transient in [3, 10, 16, 20] {
+        assert_eq!(check_result(transient, false), Err(AuthError::Unavailable));
+    }
     assert_eq!(check_result(29, true), Ok(()));
     assert_eq!(
         check_result(29, false),
@@ -325,6 +362,144 @@ async fn credential_login_still_prompts_for_steam_guard() {
     }
 }
 
+fn result_only(result: i32) -> Reply {
+    Reply {
+        result: Some(result),
+        body: vec![],
+        advertised_length: None,
+    }
+}
+
+/// The key and auth session replies of a password login that asks for a mobile authenticator
+/// code.
+fn device_code_login(interval: f32) -> Vec<Reply> {
+    let key = RsaPrivateKey::new(&mut OsRng, 2048)
+        .unwrap()
+        .to_public_key();
+    vec![
+        Reply::protobuf(wire::PasswordKeyResponse {
+            modulus: key.n().to_str_radix(16),
+            exponent: key.e().to_str_radix(16),
+            timestamp: 123_456,
+        }),
+        Reply::protobuf(wire::BeginCredentialsResponse {
+            client_id: 99,
+            request_id: vec![1, 2, 3],
+            steam_id: TEST_STEAM_ID,
+            interval,
+            confirmations: vec![wire::Confirmation { kind: 3 }],
+            ..Default::default()
+        }),
+    ]
+}
+
+async fn log_in_with_codes(
+    client: &AuthClient,
+    codes: &[&str],
+) -> (
+    Result<AuthTokens, &'static str>,
+    Vec<String>,
+    tokio::sync::mpsc::Sender<crate::protocol::Command>,
+) {
+    use crate::{
+        protocol::{Command, Options},
+        runner::authenticate_with_client,
+    };
+    let mut options: Options = serde_json::from_value(serde_json::json!({
+        "app": 620980, "depot": 620981, "manifest": "1",
+        "directory": std::env::temp_dir(), "username": "fixture-user", "password": "fixture-password",
+    }))
+    .unwrap();
+    let (tx, mut input) = tokio::sync::mpsc::channel::<Command>(8);
+    for code in codes {
+        let command = serde_json::json!({ "command": "input", "value": code });
+        tx.send(serde_json::from_value(command).unwrap())
+            .await
+            .unwrap();
+    }
+    let mut events = Vec::new();
+    let result = authenticate_with_client(&mut options, client, &mut input, |subtype, _| {
+        events.push(subtype.to_owned());
+    })
+    .await;
+    // Returned so the input channel stays open until the login has finished.
+    (result, events, tx)
+}
+
+#[tokio::test]
+async fn a_mistyped_guard_code_is_asked_for_again_up_to_three_attempts() {
+    let mut replies = device_code_login(5.0);
+    // InvalidLoginAuthCode and TwoFactorCodeMismatch; the third code is malformed and refused
+    // without asking Steam.
+    replies.extend([result_only(88), result_only(65)]);
+    let (client, server) = test_server(replies);
+    let (result, events, _input) = log_in_with_codes(&client, &["aaaaa", "bbbbb", "abc"]).await;
+    assert!(matches!(result, Err("InvalidCredentials")));
+    assert_eq!(events, ["2FA", "2FA", "2FA"]);
+    assert_eq!(server.join().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_corrected_guard_code_completes_the_login() {
+    let mut replies = device_code_login(1.0);
+    replies.extend([
+        result_only(88),
+        Reply::protobuf(wire::GuardResponse::default()),
+        Reply::protobuf(wire::PollResponse {
+            account_name: "fixture-user".into(),
+            refresh_token: token(TEST_STEAM_ID),
+            ..Default::default()
+        }),
+    ]);
+    let (client, server) = test_server(replies);
+    // The third code arrives after Steam accepted one and must not be sent.
+    let (result, events, _input) =
+        log_in_with_codes(&client, &["aaaaa", "bbbbb", "ccccc"]).await;
+    assert_eq!(result.map(|tokens| tokens.steam_id), Ok(TEST_STEAM_ID));
+    assert_eq!(events, ["2FA", "2FA"]);
+    let requests = server.join().unwrap();
+    let guard = wire::GuardRequest::decode(requests[3].payload.as_slice()).unwrap();
+    assert_eq!(guard.code, "BBBBB");
+    assert!(
+        requests[4]
+            .first_line
+            .starts_with("POST /IAuthenticationService/PollAuthSessionStatus/v1/")
+    );
+}
+
+#[tokio::test]
+async fn a_repeated_guard_code_is_never_sent_again() {
+    let mut replies = device_code_login(5.0);
+    replies.extend([result_only(88), result_only(88)]);
+    let (client, server) = test_server(replies);
+    // " AAAAA" is the first code again once trimmed and uppercased.
+    let (result, events, _input) =
+        log_in_with_codes(&client, &["aaaaa", " AAAAA", "bbbbb"]).await;
+    assert!(matches!(result, Err("InvalidCredentials")));
+    assert_eq!(events, ["2FA", "2FA", "2FA"]);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 4, "three codes typed, two sent");
+    let codes: Vec<_> = requests[2..]
+        .iter()
+        .map(|request| wire::GuardRequest::decode(request.payload.as_slice()).unwrap().code)
+        .collect();
+    assert_eq!(codes, ["AAAAA", "BBBBB"]);
+}
+
+#[tokio::test]
+async fn throttling_during_steam_guard_ends_the_login_at_once() {
+    for throttled in [84, 87] {
+        let mut replies = device_code_login(5.0);
+        replies.push(result_only(throttled));
+        let (client, server) = test_server(replies);
+        let (result, events, _input) = log_in_with_codes(&client, &["aaaaa", "bbbbb"]).await;
+        assert!(matches!(result, Err("RateLimitExceeded")), "{throttled}");
+        assert_eq!(events, ["2FA"]);
+        // The second code typed is never sent.
+        assert_eq!(server.join().unwrap().len(), 3);
+    }
+}
+
 #[tokio::test]
 async fn credentials_encrypt_password_then_handle_guard_retry_and_completion() {
     let private_key = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
@@ -461,11 +636,122 @@ fn an_oversized_access_token_is_dropped_without_failing_the_login() {
         .unwrap();
     assert!(tokens.access_token.is_empty());
     assert!(
-        AuthTokens::restore("fixture-user".into(), token(TEST_STEAM_ID))
+        AuthTokens::restore("fixture-user".into(), token(TEST_STEAM_ID).into())
             .unwrap()
             .access_token
             .is_empty()
     );
+}
+
+#[test]
+fn a_saved_token_must_be_a_live_steam_client_session() {
+    let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let restore = |claims: String| {
+        AuthTokens::restore_at("fixture-user".into(), jwt(&claims).into(), now).map(|_| ())
+    };
+    let sub = format!(r#""sub":"{TEST_STEAM_ID}""#);
+    assert_eq!(
+        restore(format!(r#"{{{sub},"aud":["web","client"],"exp":1800003600}}"#)),
+        Ok(())
+    );
+    assert_eq!(
+        restore(format!(r#"{{{sub},"aud":"client","exp":1800003600}}"#)),
+        Ok(())
+    );
+    for claims in [
+        // Expired, or too close to expiry to finish the CM logon.
+        format!(r#"{{{sub},"aud":["client"],"exp":1799999999}}"#),
+        format!(r#"{{{sub},"aud":["client"],"exp":1800000030}}"#),
+        // No expiry, or not a Steam client session.
+        format!(r#"{{{sub},"aud":["client"]}}"#),
+        format!(r#"{{{sub},"aud":["web","mobile"],"exp":1800003600}}"#),
+        format!(r#"{{{sub},"exp":1800003600}}"#),
+    ] {
+        assert_eq!(restore(claims.clone()), Err(AuthError::Expired), "{claims}");
+    }
+    // The Steam ID is still checked first.
+    assert_eq!(
+        restore(r#"{"sub":"0","aud":["client"],"exp":1800003600}"#.into()),
+        Err(AuthError::Protocol)
+    );
+}
+
+#[test]
+fn messages_carrying_credentials_never_print_them() {
+    const SECRET: &str = "fixture-secret";
+    let printed = [
+        format!(
+            "{:?}",
+            wire::PollResponse {
+                refresh_token: SECRET.into(),
+                access_token: SECRET.into(),
+                ..Default::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            wire::GuardRequest {
+                code: SECRET.into(),
+                ..Default::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            wire::TokenRevokeRequest {
+                token: SECRET.into(),
+                revoke_action: None,
+            }
+        ),
+        format!(
+            "{:?}",
+            wire::BeginCredentialsRequest {
+                encrypted_password: SECRET.into(),
+                ..Default::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            wire::PollRequest {
+                client_id: 1,
+                request_id: SECRET.into(),
+            }
+        ),
+        format!(
+            "{:?}",
+            crate::proto::Logon {
+                access_token: SECRET.into(),
+                ..Default::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            crate::proto::CdnAuthResponse {
+                token: SECRET.into()
+            }
+        ),
+    ];
+    for text in printed {
+        assert!(!text.contains(SECRET), "{text}");
+        assert!(!text.contains("102, 105"), "{text}");
+    }
+}
+
+#[test]
+fn wiping_a_message_clears_its_credentials() {
+    let mut response = wire::PollResponse {
+        refresh_token: "fixture-refresh".into(),
+        access_token: "fixture-access".into(),
+        account_name: "fixture-user".into(),
+        ..Default::default()
+    };
+    response.zeroize();
+    assert!(response.refresh_token.is_empty() && response.access_token.is_empty());
+    let mut logon = crate::proto::Logon {
+        access_token: "fixture-refresh".into(),
+        ..Default::default()
+    };
+    logon.zeroize();
+    assert!(logon.access_token.is_empty());
 }
 
 #[tokio::test]

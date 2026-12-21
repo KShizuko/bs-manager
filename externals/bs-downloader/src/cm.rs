@@ -11,10 +11,20 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, timeout, timeout_at},
 };
+use zeroize::Zeroizing;
 
 const PROTOCOL: u32 = 65_581;
 const PROTO_MASK: u32 = 0x8000_0000;
 const MAX_PACKET: usize = 32 * 1024 * 1024;
+// The replies this client waits for are small: a logon response, a depot key, a manifest request
+// code, a CDN token, or at most 30 CDN server entries (GetServersForSteamPipe with max_servers
+// 30) of a few hundred bytes each. Together with the copy in `route`, this bounds what a CM can
+// make the queue hold, whatever it sends: REPLY_QUEUE × MAX_REPLY, 4 MiB.
+const MAX_REPLY: usize = 1024 * 1024;
+// Requests are sequential, so replies to the current request and an abandoned one fit with room
+// to spare. The channel holds one more entry, never used for a reply, so a logoff or the
+// worker's closing error (a full queue included) always reaches the waiting request.
+const REPLY_QUEUE: usize = 4;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(45);
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const MULTI: u32 = 1;
@@ -63,8 +73,34 @@ struct Packet {
     body: Bytes,
 }
 
+/// How a request's reply is recognised.
+#[derive(Clone, Copy)]
+enum Reply {
+    /// By type alone: the logon's reply.
+    Kind(u32),
+    /// By type and the request's job ID.
+    Job(u32),
+}
+
+/// The reply a request waits for: the only message the worker queues meanwhile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Expected {
+    kind: u32,
+    job: Option<u64>,
+}
+
+impl Expected {
+    fn matches(self, packet: &Packet) -> bool {
+        packet.kind == self.kind && self.job.is_none_or(|id| packet.header.job_target == Some(id))
+    }
+}
+
 enum Command {
-    Send(Vec<u8>),
+    /// A message, and the reply it waits for if it is a request.
+    Send {
+        bytes: Vec<u8>,
+        reply: Option<Expected>,
+    },
     Session {
         steam_id: u64,
         session_id: i32,
@@ -86,6 +122,34 @@ pub struct SteamConnection {
 impl Drop for SteamConnection {
     fn drop(&mut self) {
         self.worker.abort();
+    }
+}
+
+#[cfg(test)]
+impl SteamConnection {
+    /// A signed-in connection without a socket, for tests: it counts the messages it would send,
+    /// and every request then fails as disconnected.
+    pub(crate) fn detached() -> (Self, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let (outgoing, mut commands) = mpsc::channel(32);
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = sent.clone();
+        let worker = tokio::spawn(async move {
+            while commands.recv().await.is_some() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let (_, incoming) = mpsc::channel(REPLY_QUEUE + 1);
+        let connection = Self {
+            outgoing,
+            incoming,
+            worker,
+            steam_id: 1,
+            session_id: 1,
+            cell_id: 0,
+            next_job: 1,
+            logged_on: true,
+        };
+        (connection, sent)
     }
 }
 
@@ -154,14 +218,17 @@ impl SteamConnection {
             let Ok(Ok(socket)) = connected else {
                 continue;
             };
-            let (outgoing, commands) = mpsc::channel(32);
-            let (incoming_tx, incoming) = mpsc::channel(128);
+            let (outgoing, mut commands) = mpsc::channel(32);
+            let (incoming_tx, incoming) = mpsc::channel(REPLY_QUEUE + 1);
 
             let worker = tokio::spawn(async move {
-                let result = connection_worker(socket, commands, &incoming_tx).await;
+                let result = connection_worker(socket, &mut commands, &incoming_tx).await;
                 if let Err(error) = result {
                     let _ = incoming_tx.try_send(Err(error));
                 }
+                // Closed only now, so a request that finds it closed also finds the error
+                // queued, and a throttled or failed connection isn't taken for a dropped one.
+                drop(commands);
             });
             let mut connection = Self {
                 outgoing,
@@ -174,12 +241,11 @@ impl SteamConnection {
                 logged_on: false,
             };
             connection
-                .send(
+                .post(
                     HELLO,
                     &proto::Hello {
                         protocol_version: PROTOCOL,
                     },
-                    None,
                 )
                 .await?;
             return Ok(connection);
@@ -203,27 +269,30 @@ impl SteamConnection {
             .map_err(|_| CmError::Protocol("backend.steam.cm.invalidSession".into()))?;
         let login_id = u32::from_le_bytes(random).max(1);
         self.steam_id = steam_id;
-        self.send(
-            LOGON,
-            &proto::Logon {
-                protocol_version: PROTOCOL,
-                deprecated_obfuscated_private_ip: login_id,
-                obfuscated_private_ip: Some(proto::LoginAddress { v4: login_id }),
-                package_version: 1771,
-                language: "english".into(),
-                os_type: crate::os_type(),
-                // CMsgClientLogon.should_remember_password; SteamKit sets it exactly when the
-                // auth session is persistent.
-                remember_password: remember,
-                account_name: account_name.into(),
-                machine_name: "BSManager".into(),
-                supports_rate_limit: true,
-                access_token: refresh_token.into(),
-            },
-            None,
-        )
-        .await?;
-        let packet = self.wait_for(LOGON_RESPONSE, None).await?;
+        let logon = Zeroizing::new(proto::Logon {
+            protocol_version: PROTOCOL,
+            deprecated_obfuscated_private_ip: login_id,
+            obfuscated_private_ip: Some(proto::LoginAddress { v4: login_id }),
+            package_version: 1771,
+            language: "english".into(),
+            os_type: crate::os_type(),
+            // CMsgClientLogon.should_remember_password; SteamKit sets it exactly when the
+            // auth session is persistent.
+            remember_password: remember,
+            account_name: account_name.into(),
+            machine_name: "BSManager".into(),
+            supports_rate_limit: true,
+            access_token: refresh_token.into(),
+        });
+        let packet = self
+            .request(
+                LOGON,
+                &*logon,
+                None,
+                Reply::Kind(LOGON_RESPONSE),
+                "backend.steam.cm.action.signIn",
+            )
+            .await?;
         let response = proto::LogonResponse::decode(&packet.body[..])?;
         check_result(response.result, "backend.steam.cm.action.signIn")?;
         let assigned_id = packet
@@ -246,27 +315,28 @@ impl SteamConnection {
         } else {
             response.heartbeat
         };
-        self.outgoing
-            .send(Command::Session {
-                steam_id,
-                session_id: self.session_id,
-                heartbeat_seconds: if seconds > 0 { seconds as u64 } else { 15 },
-            })
-            .await
-            .map_err(|_| CmError::Disconnected)?;
+        let session = Command::Session {
+            steam_id,
+            session_id: self.session_id,
+            heartbeat_seconds: if seconds > 0 { seconds as u64 } else { 15 },
+        };
+        if self.outgoing.send(session).await.is_err() {
+            return Err(self.closing_error());
+        }
         Ok(())
     }
 
     pub async fn depot_key(&mut self, depot_id: u32, app_id: u32) -> Result<Vec<u8>, CmError> {
         self.ensure_logged_on()?;
-        let job = self
-            .send(
+        let packet = self
+            .request(
                 DEPOT_KEY_REQUEST,
                 &proto::DepotKeyRequest { depot_id, app_id },
                 None,
+                Reply::Job(DEPOT_KEY_RESPONSE),
+                "backend.steam.cm.action.depot",
             )
             .await?;
-        let packet = self.wait_for(DEPOT_KEY_RESPONSE, Some(job)).await?;
         let response = proto::DepotKeyResponse::decode(&packet.body[..])?;
         check_result(response.result, "backend.steam.cm.action.depot")?;
         if response.depot_id != depot_id || response.key.len() != 32 {
@@ -367,8 +437,15 @@ impl SteamConnection {
         request: &impl Message,
     ) -> Result<R, CmError> {
         self.ensure_logged_on()?;
-        let job = self.send(SERVICE_REQUEST, request, Some(name)).await?;
-        let packet = self.wait_for(SERVICE_RESPONSE, Some(job)).await?;
+        let packet = self
+            .request(
+                SERVICE_REQUEST,
+                request,
+                Some(name),
+                Reply::Job(SERVICE_RESPONSE),
+                "backend.steam.cm.action.contentRequest",
+            )
+            .await?;
         check_result(
             packet.header.result,
             "backend.steam.cm.action.contentRequest",
@@ -384,17 +461,55 @@ impl SteamConnection {
         }
     }
 
-    async fn send(
+    /// Sends a request and waits for its reply. `&mut self` keeps requests strictly sequential,
+    /// which is what lets the worker queue only the latest request's reply.
+    async fn request(
         &mut self,
         kind: u32,
         message: &impl Message,
         name: Option<&str>,
-    ) -> Result<u64, CmError> {
+        reply: Reply,
+        action: &'static str,
+    ) -> Result<Packet, CmError> {
+        let job = self.take_job()?;
+        let expected = match reply {
+            Reply::Kind(reply_kind) => Expected {
+                kind: reply_kind,
+                job: None,
+            },
+            Reply::Job(reply_kind) => Expected {
+                kind: reply_kind,
+                job: Some(job),
+            },
+        };
+        self.transmit(kind, message, name, job, Some(expected))
+            .await?;
+        self.wait_for(expected, action).await
+    }
+
+    /// Sends a message that gets no reply.
+    async fn post(&mut self, kind: u32, message: &impl Message) -> Result<(), CmError> {
+        let job = self.take_job()?;
+        self.transmit(kind, message, None, job, None).await
+    }
+
+    fn take_job(&mut self) -> Result<u64, CmError> {
         let job = self.next_job;
         self.next_job = self
             .next_job
             .checked_add(1)
             .ok_or_else(|| CmError::Protocol("backend.steam.cm.requestIdsExhausted".into()))?;
+        Ok(job)
+    }
+
+    async fn transmit(
+        &mut self,
+        kind: u32,
+        message: &impl Message,
+        name: Option<&str>,
+        job: u64,
+        reply: Option<Expected>,
+    ) -> Result<(), CmError> {
         let header = proto::Header {
             steam_id: Some(self.steam_id),
             session_id: Some(self.session_id),
@@ -402,14 +517,45 @@ impl SteamConnection {
             target_name: name.map(str::to_owned),
             ..Default::default()
         };
-        self.outgoing
-            .send(Command::Send(encode(kind, &header, message)))
+        if self
+            .outgoing
+            .send(Command::Send {
+                bytes: encode(kind, &header, message),
+                reply,
+            })
             .await
-            .map_err(|_| CmError::Disconnected)?;
-        Ok(job)
+            .is_ok()
+        {
+            return Ok(());
+        }
+        Err(self.closing_error())
     }
 
-    async fn wait_for(&mut self, kind: u32, job: Option<u64>) -> Result<Packet, CmError> {
+    /// Why the worker stopped, when a request finds it gone. It queues its error before closing
+    /// the command channel, so a throttled logoff or an overflow that happened while the
+    /// connection was idle still decides how the run ends, instead of reading as a dropped
+    /// connection that another round would sign in again for.
+    fn closing_error(&mut self) -> CmError {
+        while let Ok(entry) = self.incoming.try_recv() {
+            match entry {
+                Err(error) => return error,
+                Ok(packet) if packet.kind == LOGGED_OFF => {
+                    self.logged_on = false;
+                    return CmError::Disconnected;
+                }
+                Ok(_) => {}
+            }
+        }
+        CmError::Disconnected
+    }
+
+    /// `action` names the request, so a transport error in its reply is judged like any other
+    /// failure of that request: the reply is matched by its job ID, so it is this request's.
+    async fn wait_for(
+        &mut self,
+        expected: Expected,
+        action: &'static str,
+    ) -> Result<Packet, CmError> {
         let deadline = Instant::now() + QUERY_TIMEOUT;
         loop {
             let packet = timeout_at(deadline, self.incoming.recv())
@@ -420,14 +566,14 @@ impl SteamConnection {
                 self.logged_on = false;
                 return Err(CmError::Disconnected);
             }
-            if packet.kind == kind && job.is_none_or(|id| packet.header.job_target == Some(id)) {
+            if expected.matches(&packet) {
                 if packet
                     .header
                     .transport_error
                     .is_some_and(|error| error != 0 && error != 1)
                 {
                     return Err(CmError::Rejected {
-                        action: "backend.steam.cm.action.requestTransport",
+                        action,
                         result: packet.header.transport_error.unwrap_or(2),
                     });
                 }
@@ -481,17 +627,23 @@ async fn send_message(socket: &mut Socket, message: WsMessage) -> Result<(), CmE
 
 async fn connection_worker(
     mut socket: Socket,
-    mut commands: mpsc::Receiver<Command>,
+    commands: &mut mpsc::Receiver<Command>,
     incoming: &mpsc::Sender<Result<Packet, CmError>>,
 ) -> Result<(), CmError> {
     let mut heartbeat_header = None;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_received = Instant::now();
+    let mut expected = None;
     loop {
         tokio::select! {
             command = commands.recv() => match command {
-                Some(Command::Send(bytes)) => send_message(&mut socket, WsMessage::Binary(bytes.into())).await?,
+                Some(Command::Send { bytes, reply }) => {
+                    // Set before sending, so the reply can't arrive first. A new message abandons
+                    // any earlier request, whose late reply is then dropped.
+                    expected = reply;
+                    send_message(&mut socket, WsMessage::Binary(bytes.into())).await?;
+                }
                 Some(Command::Session { steam_id, session_id, heartbeat_seconds }) => {
                     heartbeat_header = Some(proto::Header { steam_id: Some(steam_id), session_id: Some(session_id), ..Default::default() });
                     heartbeat = tokio::time::interval(Duration::from_secs(heartbeat_seconds.clamp(1, 60)));
@@ -512,15 +664,7 @@ async fn connection_worker(
                     let mut packets = Vec::new();
                     let mut budget = MAX_PACKET;
                     decode_packets(bytes, 0, &mut budget, &mut packets)?;
-                    for packet in packets {
-                        if packet.kind == LOGGED_OFF {
-                            let _ = incoming.try_send(Ok(packet));
-                            return Err(CmError::Disconnected);
-                        }
-                        if matches!(packet.kind, SERVICE_RESPONSE | LOGON_RESPONSE | DEPOT_KEY_RESPONSE) {
-                            incoming.try_send(Ok(packet)).map_err(|_| CmError::Protocol("tooManyPendingResponses".into()))?;
-                        }
-                    }
+                    route(packets, &mut expected, incoming)?;
                 }
                 Some(Ok(WsMessage::Ping(data))) => {
                     last_received = Instant::now();
@@ -533,13 +677,70 @@ async fn connection_worker(
     }
 }
 
+/// Queues the reply the connection waits for and drops every other message. A CM needs only a
+/// valid `*.steamserver.net` certificate, so it must not be able to fill memory with responses
+/// nobody asked for. A reply over MAX_REPLY, or one that would take the queue's last entry, ends
+/// the connection; that entry stays free for the closing error, so the run sees why it ended.
+fn route(
+    packets: Vec<Packet>,
+    expected: &mut Option<Expected>,
+    incoming: &mpsc::Sender<Result<Packet, CmError>>,
+) -> Result<(), CmError> {
+    for packet in packets {
+        if packet.kind == LOGGED_OFF {
+            // A throttled session ends the run as throttled: reconnecting and signing in again
+            // would add to the limit. Any other logoff is an ordinary disconnection.
+            if let Some(result) = logoff_result(&packet.body).filter(|result| crate::throttling(*result)) {
+                return Err(CmError::Rejected {
+                    action: "backend.steam.cm.action.loggedOff",
+                    result,
+                });
+            }
+            let _ = incoming.try_send(Ok(Packet {
+                body: Bytes::new(),
+                ..packet
+            }));
+            return Err(CmError::Disconnected);
+        }
+        if !expected.is_some_and(|reply| reply.matches(&packet)) {
+            continue;
+        }
+        if packet.body.len() > MAX_REPLY {
+            return Err(CmError::Protocol("backend.steam.cm.replyTooLarge".into()));
+        }
+        if incoming.capacity() <= 1 {
+            return Err(CmError::Protocol(
+                "backend.steam.cm.tooManyPendingResponses".into(),
+            ));
+        }
+        *expected = None;
+        // A copy, so the queued reply doesn't keep its whole frame (up to MAX_PACKET) alive.
+        let body = Bytes::copy_from_slice(&packet.body);
+        incoming
+            .try_send(Ok(Packet { body, ..packet }))
+            .map_err(|_| CmError::Protocol("backend.steam.cm.tooManyPendingResponses".into()))?;
+    }
+    Ok(())
+}
+
+/// The EResult of a ClientLoggedOff message (field 1). The bound is the reply limit rather than
+/// the message's few bytes, so a throttled logoff is still recognised if Steam adds fields.
+fn logoff_result(body: &[u8]) -> Option<i32> {
+    if body.len() > MAX_REPLY {
+        return None;
+    }
+    proto::LoggedOff::decode(body).ok()?.result
+}
+
 fn encode(kind: u32, header: &proto::Header, message: &impl Message) -> Vec<u8> {
     let header = header.encode_to_vec();
-    let mut bytes = Vec::with_capacity(8 + header.len() + message.encoded_len());
+    // The logon carries the refresh token. The returned frame goes to the WebSocket, out of reach.
+    let body = Zeroizing::new(message.encode_to_vec());
+    let mut bytes = Vec::with_capacity(8 + header.len() + body.len());
     bytes.extend_from_slice(&(kind | PROTO_MASK).to_le_bytes());
     bytes.extend_from_slice(&(header.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&header);
-    bytes.extend_from_slice(&message.encode_to_vec());
+    bytes.extend_from_slice(&body);
     bytes
 }
 
@@ -727,6 +928,210 @@ mod tests {
         }
     }
 
+    fn packet(kind: u32, job: Option<u64>, body: Bytes) -> Packet {
+        Packet {
+            kind,
+            header: proto::Header {
+                job_target: job,
+                ..Default::default()
+            },
+            body,
+        }
+    }
+
+    fn sized(kind: u32, job: Option<u64>, size: usize) -> Packet {
+        packet(kind, job, Bytes::from(vec![7; size]))
+    }
+
+    #[test]
+    fn only_the_awaited_reply_is_queued_as_a_copy() {
+        let (tx, mut rx) = mpsc::channel(REPLY_QUEUE + 1);
+        let mut expected = Some(Expected {
+            kind: SERVICE_RESPONSE,
+            job: Some(5),
+        });
+        let frame = Bytes::from(vec![1; 4096]);
+        route(
+            vec![
+                sized(SERVICE_RESPONSE, Some(4), 10),
+                sized(DEPOT_KEY_RESPONSE, Some(5), 10),
+                sized(LICENSE_LIST, None, 10),
+                packet(SERVICE_RESPONSE, Some(5), frame.slice(0..16)),
+                // A second reply to the same job is no longer awaited.
+                sized(SERVICE_RESPONSE, Some(5), 10),
+            ],
+            &mut expected,
+            &tx,
+        )
+        .unwrap();
+        assert_eq!(expected, None);
+        let reply = rx.try_recv().unwrap().unwrap();
+        assert_eq!(reply.header.job_target, Some(5));
+        assert_eq!(&reply.body[..], &frame[..16]);
+        assert_ne!(reply.body.as_ptr(), frame.as_ptr(), "must not hold the frame");
+        assert!(rx.try_recv().is_err());
+
+        // The logon's reply is recognised by type alone.
+        let mut expected = Some(Expected {
+            kind: LOGON_RESPONSE,
+            job: None,
+        });
+        route(vec![sized(LOGON_RESPONSE, Some(9), 10)], &mut expected, &tx).unwrap();
+        assert_eq!(rx.try_recv().unwrap().unwrap().kind, LOGON_RESPONSE);
+    }
+
+    #[test]
+    fn an_oversized_reply_or_a_full_queue_ends_the_connection() {
+        let logon = || {
+            Some(Expected {
+                kind: LOGON_RESPONSE,
+                job: None,
+            })
+        };
+        let (tx, mut rx) = mpsc::channel(REPLY_QUEUE + 1);
+        assert!(matches!(
+            route(
+                vec![sized(LOGON_RESPONSE, None, MAX_REPLY + 1)],
+                &mut logon(),
+                &tx
+            ),
+            Err(CmError::Protocol(_))
+        ));
+        for _ in 0..REPLY_QUEUE {
+            route(vec![sized(LOGON_RESPONSE, None, MAX_REPLY)], &mut logon(), &tx).unwrap();
+        }
+        let overflow = route(vec![sized(LOGON_RESPONSE, None, 1)], &mut logon(), &tx);
+        let Err(error @ CmError::Protocol(_)) = overflow else {
+            panic!("a full queue must end the connection")
+        };
+        // The worker's closing error still fits, so the waiting request sees SteamLib rather
+        // than a bare disconnection that would be retried.
+        assert!(tx.try_send(Err(error)).is_ok());
+        for _ in 0..REPLY_QUEUE {
+            assert!(rx.try_recv().unwrap().is_ok());
+        }
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Err(CmError::Protocol(_))
+        ));
+    }
+
+    fn logoff(result: i32) -> Packet {
+        packet(
+            LOGGED_OFF,
+            None,
+            proto::LoggedOff {
+                result: Some(result),
+            }
+            .encode_to_vec()
+            .into(),
+        )
+    }
+
+    /// A logoff whose EResult field (1) is RateLimitExceeded, repeated to make it `size` bytes
+    /// long; protobuf keeps the last value, so it decodes as throttled at any length.
+    fn long_throttled_logoff(size: usize) -> Packet {
+        packet(LOGGED_OFF, None, [0x08_u8, 0x54].repeat(size / 2).into())
+    }
+
+    #[test]
+    fn a_logoff_is_forwarded_without_its_body() {
+        let (tx, mut rx) = mpsc::channel(REPLY_QUEUE + 1);
+        // ServiceUnavailable, and a throttled body beyond the reply limit, which isn't decoded,
+        // are plain disconnections.
+        for packet in [logoff(20), long_throttled_logoff(MAX_REPLY + 2)] {
+            assert!(matches!(
+                route(vec![packet], &mut None, &tx),
+                Err(CmError::Disconnected)
+            ));
+            let forwarded = rx.try_recv().unwrap().unwrap();
+            assert_eq!(forwarded.kind, LOGGED_OFF);
+            assert!(forwarded.body.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_throttled_logoff_ends_the_run_as_throttled() {
+        let (tx, mut rx) = mpsc::channel(REPLY_QUEUE + 1);
+        for result in [25, 84, 87, 95, 96, 97, 131] {
+            assert!(matches!(
+                route(vec![logoff(result)], &mut None, &tx),
+                Err(CmError::Rejected { result: rejected, .. }) if rejected == result
+            ));
+        }
+        // Longer than the message is today, as if Steam had added fields.
+        assert!(matches!(
+            route(vec![long_throttled_logoff(66)], &mut None, &tx),
+            Err(CmError::Rejected { result: 84, .. })
+        ));
+        // The worker reports the error itself; no plain logoff is queued ahead of it.
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn an_error_from_an_idle_connection_reaches_the_next_request() {
+        let (outgoing, commands) = mpsc::channel(1);
+        let (tx, incoming) = mpsc::channel(REPLY_QUEUE + 1);
+        let mut connection = SteamConnection {
+            outgoing,
+            incoming,
+            worker: tokio::spawn(async {}),
+            steam_id: 1,
+            session_id: 1,
+            cell_id: 0,
+            next_job: 1,
+            logged_on: true,
+        };
+        // What the worker leaves behind after a throttled logoff mid-download: its error queued,
+        // then the command channel closed.
+        assert!(
+            tx.try_send(Err(CmError::Rejected {
+                action: "backend.steam.cm.action.loggedOff",
+                result: 84,
+            }))
+            .is_ok()
+        );
+        drop(commands);
+        let error = connection
+            .cdn_auth(620980, 620981, "cdn.example")
+            .await
+            .err()
+            .expect("a closed connection can't hand out tokens");
+        assert!(matches!(error, CmError::Rejected { result: 84, .. }));
+    }
+
+    #[tokio::test]
+    async fn a_transport_error_is_judged_as_a_failure_of_its_own_request() {
+        let (outgoing, _commands) = mpsc::channel(1);
+        let (tx, incoming) = mpsc::channel(REPLY_QUEUE + 1);
+        let mut connection = SteamConnection {
+            outgoing,
+            incoming,
+            worker: tokio::spawn(async {}),
+            steam_id: 0,
+            session_id: 0,
+            cell_id: 0,
+            next_job: 8,
+            logged_on: true,
+        };
+        let mut reply = sized(SERVICE_RESPONSE, Some(7), 0);
+        reply.header.transport_error = Some(20);
+        assert!(tx.try_send(Ok(reply)).is_ok());
+        let expected = Expected {
+            kind: SERVICE_RESPONSE,
+            job: Some(7),
+        };
+        assert!(matches!(
+            connection
+                .wait_for(expected, "backend.steam.cm.action.contentRequest")
+                .await,
+            Err(CmError::Rejected {
+                action: "backend.steam.cm.action.contentRequest",
+                result: 20
+            })
+        ));
+    }
+
     #[tokio::test]
     #[ignore = "Contacts Steam anonymously; no account, password or game files"]
     async fn live_anonymous_connection_and_regional_cdn_discovery() {
@@ -734,8 +1139,8 @@ mod tests {
             .await
             .unwrap();
         connection.steam_id = (1_u64 << 56) | (10_u64 << 52);
-        connection
-            .send(
+        let packet = connection
+            .request(
                 LOGON,
                 &proto::Logon {
                     protocol_version: PROTOCOL,
@@ -744,10 +1149,11 @@ mod tests {
                     ..Default::default()
                 },
                 None,
+                Reply::Kind(LOGON_RESPONSE),
+                "anonymous sign-in",
             )
             .await
             .unwrap();
-        let packet = connection.wait_for(LOGON_RESPONSE, None).await.unwrap();
         let response = proto::LogonResponse::decode(packet.body).unwrap();
         check_result(response.result, "anonymous sign-in").unwrap();
         connection.steam_id = packet.header.steam_id.unwrap();

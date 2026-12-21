@@ -477,7 +477,8 @@
                         "LicenceError": "Não foi possível pegar a lista de licenças.",
                         "RateLimitExceeded": "Você tentou muitas vezes, por favor espere um momento e tente novamente mais tarde",
                         "TokenRejected": "Seu token de login foi rejeitado 😕 Por favor tente novamente.",
-                        "AccessDenied": "Seu acesso a Steam foi negado."
+                        "AccessDenied": "Seu acesso a Steam foi negado.",
+                        "ContentDenied": "Os servidores de download da Steam negaram o acesso aos arquivos do jogo. Por favor tente novamente mais tarde."
                     }
                 }
             },

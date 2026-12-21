@@ -477,7 +477,8 @@
                         "LicenceError": "無法獲取許可證列表。",
                         "RateLimitExceeded": "你已經嘗試了太多次，請稍等片刻，稍後再試。",
                         "TokenRejected": "你的登錄令牌已被拒絕 😕 請重試。",
-                        "AccessDenied": "訪問 Steam 被拒絕。"
+                        "AccessDenied": "訪問 Steam 被拒絕。",
+                        "ContentDenied": "Steam 下載伺服器拒絕存取遊戲檔案。請稍後重試。"
                     }
                 }
             },

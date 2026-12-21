@@ -1,4 +1,5 @@
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 pub fn client() -> Result<reqwest::Client, reqwest::Error> {
     let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
@@ -24,20 +25,29 @@ pub enum BodyError {
     TooLarge,
 }
 
+/// Authentication responses carry Steam tokens, so the body is wiped on drop. It grows by copying
+/// into a new buffer and wiping the old one, never by reallocating, which would leave unwiped
+/// copies behind. reqwest's own chunk buffers are out of reach.
 pub async fn read_bounded(
     mut response: reqwest::Response,
     limit: usize,
-) -> Result<Vec<u8>, BodyError> {
-    if response
-        .content_length()
-        .is_some_and(|size| size > limit as u64)
-    {
+) -> Result<Zeroizing<Vec<u8>>, BodyError> {
+    let advertised = response.content_length().unwrap_or(0);
+    if advertised > limit as u64 {
         return Err(BodyError::TooLarge);
     }
-    let mut body = Vec::new();
+    let mut body = Zeroizing::new(Vec::with_capacity(advertised as usize));
     while let Some(chunk) = response.chunk().await.map_err(|_| BodyError::Network)? {
-        if body.len().saturating_add(chunk.len()) > limit {
+        let needed = body.len().saturating_add(chunk.len());
+        if needed > limit {
             return Err(BodyError::TooLarge);
+        }
+        if needed > body.capacity() {
+            let mut grown = Zeroizing::new(Vec::with_capacity(
+                needed.max(body.capacity().saturating_mul(2)).min(limit),
+            ));
+            grown.extend_from_slice(&body);
+            body = grown;
         }
         body.extend_from_slice(&chunk);
     }
