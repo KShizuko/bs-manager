@@ -2,6 +2,9 @@
 // must not create their services (their constructors add OneClick and .bplist handlers, and the
 // song-details cache starts its download) or hand OneClick links and .bplist files to anything.
 
+// A module, not a script: keeps its top-level mocks out of the global scope other tests share.
+export {};
+
 const mockApp = {
     requestSingleInstanceLock: jest.fn(() => true),
     on: jest.fn(),

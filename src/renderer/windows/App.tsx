@@ -9,7 +9,7 @@ import { BsmProgressBar } from "../components/progress-bar/bsm-progress-bar.comp
 import { useEffect } from "react";
 import { NotificationOverlay } from "../components/notification/notification-overlay.component";
 import { PageStateService } from "../services/page-state.service";
-import { SharedContentsPage } from "../pages/shared-contents-page.component";
+import { SharedContentsPage, showSharedContentsPage } from "../pages/shared-contents-page.component";
 import "tailwindcss/tailwind.css";
 import { BsmIframeView } from "../components/shared/iframe-view.component";
 import "tippy.js/dist/tippy.css";
@@ -25,7 +25,6 @@ import { SetupService } from "renderer/services/setup.service";
 import { StaticConfigurationService } from "renderer/services/static-configuration.service";
 import { BSVersionManagerService } from "renderer/services/bs-version-manager.service";
 import { isFrameFeatureEnabled } from "shared/frame-features";
-import { showSharedContentsPage } from "renderer/pages/shared-contents-page.component";
 
 export default function App() {
 
