@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "fs/pr
 import os from "os";
 import path from "path";
 import { bsmSpawn } from "main/helpers/os.helpers";
+import { BsArm64Service } from "main/services/bs-arm64.service";
 import { BsModsManagerService } from "main/services/mods/bs-mods-manager.service";
 import { BbmFullMod } from "shared/models/mods/mod.interface";
 import { BSVersion } from "shared/bs-version.interface";
@@ -13,6 +14,7 @@ jest.mock("main/services/bs-local-version.service", () => ({ BSLocalVersionServi
 jest.mock("main/services/request.service", () => ({ RequestService: { getInstance: jest.fn() } }));
 jest.mock("main/services/linux.service", () => ({ LinuxService: { getInstance: jest.fn() } }));
 jest.mock("main/services/steam.service", () => ({ SteamService: { getInstance: jest.fn() } }));
+jest.mock("main/services/bs-arm64.service", () => ({ BsArm64Service: { getInstance: jest.fn() } }));
 jest.mock("main/helpers/os.helpers", () => ({ bsmSpawn: jest.fn() }));
 jest.mock("main/helpers/dotnet.helpers", () => ({ setDotNet32BitRequired: jest.fn() }));
 jest.mock("main/models/bsm-zip-extractor.class", () => ({ BsmZipExtractor: {} }));
@@ -31,6 +33,7 @@ type InstallInternals = {
 describe("BsModsManagerService BSIPA install", () => {
     const VERSION: BSVersion = { BSVersion: "1.44.1" };
     const originalPlatform = process.platform;
+    const reinstallArm64 = jest.fn();
     let versionPath: string;
     let service: InstallInternals;
 
@@ -45,6 +48,8 @@ describe("BsModsManagerService BSIPA install", () => {
 
     beforeEach(async () => {
         setPlatform("linux");
+        reinstallArm64.mockReset().mockResolvedValue(undefined);
+        jest.mocked(BsArm64Service.getInstance).mockReturnValue({ reinstallIfNeeded: reinstallArm64 } as unknown as BsArm64Service);
         versionPath = await mkdtemp(path.join(os.tmpdir(), "bs-manager-mods-bsipa-"));
 
         service = Object.create(BsModsManagerService.prototype) as InstallInternals;
@@ -64,19 +69,29 @@ describe("BsModsManagerService BSIPA install", () => {
         await rm(versionPath, { recursive: true, force: true });
     });
 
-    it("runs IPA.exe for a first install", async () => {
+    it("runs IPA.exe for a first install, then reinstalls the ARM64 build", async () => {
         await expect(service.installMod(mod("BSIPA"), VERSION)).resolves.toBe(true);
         expect(service.executeIPA).toHaveBeenCalledWith(VERSION, ["-n"]);
+        expect(reinstallArm64).toHaveBeenCalledTimes(1);
+        expect(reinstallArm64).toHaveBeenCalledWith(VERSION);
+        expect(service.executeIPA.mock.invocationCallOrder[0]).toBeLessThan(reinstallArm64.mock.invocationCallOrder[0]);
     });
 
-    it("reports a failed IPA.exe", async () => {
+    it("still reports BSIPA as installed when the ARM64 reinstall fails", async () => {
+        reinstallArm64.mockRejectedValue(new Error("prefix busy"));
+        await expect(service.installMod(mod("BSIPA"), VERSION)).resolves.toBe(true);
+    });
+
+    it("reports a failed IPA.exe and leaves the ARM64 build alone", async () => {
         service.executeIPA.mockRejectedValue(new Error("IPA.exe failed"));
         await expect(service.installMod(mod("BSIPA"), VERSION)).resolves.toBe(false);
+        expect(reinstallArm64).not.toHaveBeenCalled();
     });
 
-    it("doesn't run it for other mods", async () => {
+    it("runs neither for other mods", async () => {
         await expect(service.installMod(mod("SongCore"), VERSION)).resolves.toBe(true);
         expect(service.executeIPA).not.toHaveBeenCalled();
+        expect(reinstallArm64).not.toHaveBeenCalled();
     });
 
     describe("with BSIPA already installed", () => {
@@ -87,6 +102,7 @@ describe("BsModsManagerService BSIPA install", () => {
         it("runs IPA.exe for an update on ARM64 Wine, where BSIPA can't", async () => {
             await expect(service.installMod(mod("BSIPA"), VERSION)).resolves.toBe(true);
             expect(service.executeIPA).toHaveBeenCalledWith(VERSION, ["-n"]);
+            expect(reinstallArm64).toHaveBeenCalledTimes(1);
         });
 
         it("runs it when the installed version isn't known", async () => {

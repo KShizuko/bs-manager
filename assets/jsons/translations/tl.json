@@ -582,10 +582,12 @@
         "bs-launch": {
             "success": {
                 "titles": {
+                    "BS_ARM64_REINSTALLING": "Updating the ARM64 files",
                     "BS_LAUNCHING": "Nila-launch...🚀",
                     "STEAM_LAUNCHING": "Nila-launch ang Steam!"
                 },
                 "msg": {
+                    "BS_ARM64_REINSTALLING": "Beat Saber starts by itself afterwards. This can take a few minutes, longer with a Unity download (about 500 MB).",
                     "BS_LAUNCHING": "Huwag kalimutan mag-warm up 😉",
                     "STEAM_LAUNCHING": "Awtomatikong ni-launch ang Beat Saber pagkatapos ng Steam."
                 }
@@ -1284,6 +1286,7 @@
         "status-text": {
             "init": "Ini-initialize...",
             "success": {
+                "BS_ARM64_REINSTALLING": "Updating the ARM64 files...",
                 "BS_LAUNCHING": "Ipinapalabas ang Beat Saber...",
                 "STEAM_LAUNCHING": "Ipinapalabas ang Steam...",
                 "STEAM_LAUNCHED": "Matagumpay na na-launch ang Steam!",

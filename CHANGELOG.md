@@ -8,7 +8,7 @@
 - **Shortcuts created by older versions no longer start the game.** Create them again: select the version, open the gear menu and choose "Create a shortcut". Running the Steam Frame install script again removes the old `bsmanager://` registration.
 - OneClick links (`beatsaver://`, `bsplaylist://`, `modelsaber://`, `web+bsmap://`) now ask for confirmation before anything is downloaded. They only download content and never start the game.
 - The Steam Frame build leaves out maps, playlists, models and OneClick links: their tabs, pages and settings are hidden, BSManager registers no link schemes and no `.bplist` file association, and it no longer downloads the map search cache. Running the Steam Frame install script again removes the OneClick link registrations of older versions.
-- The ARM64 tab installs the bs-arm64 release that comes with BSManager, checked against a fixed checksum, instead of downloading the newest one. After installing or updating BSIPA, a Proton update or a new bs-arm64 release, BSManager asks you to press **Reinstall** in the ARM64 tab before it starts the version.
+- The ARM64 tab installs the bs-arm64 release that comes with BSManager, checked against a fixed checksum, instead of downloading the newest one. When the ARM64 files are outdated, BSManager reinstalls them by itself: after you install or update BSIPA in the Mods tab, and at the next launch after a Proton update or with a new bs-arm64 release.
 - The Steam Frame build no longer looks for, downloads or installs new versions of BSManager itself. Install them by hand from a checked release.
 - Updating BSIPA works with ARM64 Proton: BSManager now finishes the update itself. Before, BSIPA tried to at the next start, with a program that ARM64 Proton can't run.
 

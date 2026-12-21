@@ -4,12 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { app } from "electron";
 import fs from "fs-extra";
-import { lastValueFrom, toArray } from "rxjs";
+import { lastValueFrom, tap, toArray } from "rxjs";
 import { BsArm64Service, bsArm64ModsUnavailable, findBsArm64Artifact, hasX64ModLoader, parseBsArm64Result, unpackBsArm64Release } from "main/services/bs-arm64.service";
 import { BSLocalVersionService } from "main/services/bs-local-version.service";
 import { LinuxService } from "main/services/linux.service";
 import { BsModsManagerService } from "main/services/mods/bs-mods-manager.service";
 import { UtilsService } from "main/services/utils.service";
+import { BSVersion } from "shared/bs-version.interface";
 import { BSLaunchError } from "shared/models/bs-launch";
 import { BS_ARM64_RELEASE, BsArm64Error, BsArm64ModsUnavailable, BsArm64Release, BsArm64Unsupported } from "shared/models/bs-arm64/bs-arm64.model";
 
@@ -153,11 +154,21 @@ describe("hasX64ModLoader", () => {
     });
 });
 
-/** Packs a release whose bs-arm64.sh logs its arguments and prints `status` as its result line. */
+/**
+ * Packs a release whose bs-arm64.sh logs its arguments and prints `status` as its result line. Its
+ * install replaces winhttp.dll, as the real one does.
+ */
 async function packRelease(status: object): Promise<{ tarball: string; sha256: string }> {
     const source = path.join(root, "source");
     const folder = path.join(source, RELEASE_NAME);
-    await fs.outputFile(path.join(folder, "bs-arm64.sh"), `echo "ran $1"\necho "args: $*"\necho '${JSON.stringify({ type: "result", ...status })}'\n`);
+    await fs.outputFile(path.join(folder, "bs-arm64.sh"), [
+        `echo "ran $1"`,
+        `echo "args: $*"`,
+        `if [ "$1" = install ]; then cp "$(dirname "$0")/winhttp.dll" "$2/winhttp.dll"; fi`,
+        `if [ "$1" = uninstall ]; then sleep 0.5; fi`, // long enough to notice what doesn't wait for it
+        `echo '${JSON.stringify({ type: "result", ...status })}'`,
+        "",
+    ].join("\n"));
     await fs.outputFile(path.join(folder, "winhttp.dll"), "arm64 doorstop");
     await fs.outputFile(path.join(folder, "versions.env"), MONOMOD_CORE_MATCH);
 
@@ -225,6 +236,14 @@ describe("BsArm64Service", () => {
         Object.defineProperty(process, "arch", { value: value.arch });
     };
 
+    // An unknown installed version falls back to the one BeatMods offers, as in the real service
+    const setBsipa = (bsipaVersion: string | undefined) => {
+        jest.mocked(BsModsManagerService.getInstance).mockReturnValue({
+            getInstalledBsipaVersion: async () => bsipaVersion,
+            getBsipaVersion: async () => bsipaVersion ?? "4.3.7",
+        } as unknown as BsModsManagerService);
+    };
+
     const bundle = async (status: object) => {
         BS_ARM64_RELEASE.artifacts[ARTIFACT] = (await packRelease(status)).sha256;
     };
@@ -243,7 +262,7 @@ describe("BsArm64Service", () => {
         jest.mocked(LinuxService.getInstance).mockReturnValue(linux as unknown as LinuxService);
         jest.mocked(BSLocalVersionService.getInstance).mockReturnValue({ getVersionPath: async () => instance } as unknown as BSLocalVersionService);
         jest.mocked(UtilsService.getInstance).mockReturnValue({ getAssetsPath: (file: string) => path.join(root, "assets", file) } as unknown as UtilsService);
-        jest.mocked(BsModsManagerService.getInstance).mockReturnValue({ getBsipaVersion: async () => "4.3.7" } as unknown as BsModsManagerService);
+        setBsipa("4.3.7");
         (BsArm64Service as unknown as { instance?: BsArm64Service }).instance = undefined;
     });
 
@@ -251,14 +270,44 @@ describe("BsArm64Service", () => {
 
     describe("getLaunchScript", () => {
         const outdated = { code: BSLaunchError.BS_ARM64_OUTDATED };
+        const onWait = jest.fn();
+        const getLaunchScript = () => BsArm64Service.getInstance().getLaunchScript(VERSION, instance, onWait);
+
+        beforeEach(() => onWait.mockClear());
 
         it("returns the bundled release's bs-arm64.sh", async () => {
-            await expect(BsArm64Service.getInstance().getLaunchScript(instance)).resolves.toBe(path.join(released, "bs-arm64.sh"));
+            await expect(getLaunchScript()).resolves.toBe(path.join(released, "bs-arm64.sh"));
+            expect(onWait).not.toHaveBeenCalled();
+        });
+
+        it("reinstalls an outdated instance first", async () => {
+            await fs.outputFile(path.join(instance, "winhttp.dll"), "x64 doorstop");
+            await expect(getLaunchScript()).resolves.toBe(path.join(released, "bs-arm64.sh"));
+            expect(onWait).toHaveBeenCalledTimes(1);
+            await expect(fs.readFile(path.join(instance, "winhttp.dll"), "utf8")).resolves.toBe("arm64 doorstop");
+        });
+
+        it("waits for an install that is still running, and says so", async () => {
+            await fs.outputFile(path.join(instance, "winhttp.dll"), "x64 doorstop");
+            const install = jest.spyOn(BsArm64Service.getInstance(), "install");
+            const installed = lastValueFrom(BsArm64Service.getInstance().install(VERSION, { mods: true }));
+            await expect(getLaunchScript()).resolves.toBe(path.join(released, "bs-arm64.sh"));
+            expect(onWait).toHaveBeenCalledTimes(1);
+            expect(install).toHaveBeenCalledTimes(1);
+            await installed;
+        });
+
+        it("waits for a run that starts while it checks the instance", async () => {
+            const order: string[] = [];
+            const launched = getLaunchScript().then(() => order.push("launch"));
+            const uninstalled = lastValueFrom(BsArm64Service.getInstance().uninstall(VERSION)).then(() => order.push("uninstall"));
+            await Promise.all([launched, uninstalled]);
+            expect(order).toEqual(["uninstall", "launch"]);
         });
 
         it("is undefined for an instance without the native ARM64 build", async () => {
             await fs.remove(path.join(instance, ".bs-arm64"));
-            await expect(BsArm64Service.getInstance().getLaunchScript(instance)).resolves.toBeUndefined();
+            await expect(getLaunchScript()).resolves.toBeUndefined();
             await expect(fs.pathExists(released)).resolves.toBe(false);
         });
 
@@ -268,45 +317,52 @@ describe("BsArm64Service", () => {
             await fs.outputFile(path.join(planted, "bs-arm64.sh"), `touch '${marker}'\n`);
             await fs.ensureDir(path.join(planted, "bs_arm64"));
             await fs.outputJson(path.join(instance, ".bs-arm64", "bsm-release.json"), { tag: "v9.9.9.1", dir: planted });
-            await expect(BsArm64Service.getInstance().getLaunchScript(instance)).resolves.toBe(path.join(released, "bs-arm64.sh"));
+            await expect(getLaunchScript()).resolves.toBe(path.join(released, "bs-arm64.sh"));
             await expect(fs.pathExists(marker)).resolves.toBe(false);
         });
 
+        // The test installer always reports the same state, so in the next tests a reinstall is tried
+        // and the instance stays outdated
         it("asks for a reinstall when the installer says so (e.g. Proton changed)", async () => {
             await bundle({ ...READY, ready: false });
-            await expect(BsArm64Service.getInstance().getLaunchScript(instance)).rejects.toMatchObject(outdated);
+            await expect(getLaunchScript()).rejects.toMatchObject(outdated);
+            expect(onWait).toHaveBeenCalledTimes(1);
         });
 
         // The prefix is shared: reinstalling another version after a Proton update makes `ready` true
         it.each(["proton-11.0-2c-arm64", null])("asks for a reinstall when the instance was patched for another Proton (%j)", async installedProton => {
             await bundle({ ...READY, installedProton });
-            await expect(BsArm64Service.getInstance().getLaunchScript(instance)).rejects.toMatchObject(outdated);
+            await expect(getLaunchScript()).rejects.toMatchObject(outdated);
         });
 
         it.each(["v9.9.9.0", null])("asks for a reinstall when another release patched the instance (%j)", async installedRelease => {
             await bundle({ ...READY, installedRelease });
-            await expect(BsArm64Service.getInstance().getLaunchScript(instance)).rejects.toMatchObject(outdated);
+            await expect(getLaunchScript()).rejects.toMatchObject(outdated);
         });
 
-        it("asks for a reinstall when BSIPA put its x64 files back", async () => {
+        it("asks instead of reinstalling with a BSIPA the release wasn't tested with", async () => {
+            setBsipa("4.9.9");
             await fs.outputFile(path.join(instance, "winhttp.dll"), "x64 doorstop");
-            await expect(BsArm64Service.getInstance().getLaunchScript(instance)).rejects.toMatchObject(outdated);
+            await expect(getLaunchScript()).rejects.toMatchObject(outdated);
+            expect(onWait).not.toHaveBeenCalled();
         });
 
         it("doesn't care about BSIPA's files in an instance installed without mods", async () => {
             await bundle({ ...READY, mods: false });
             await fs.outputFile(path.join(instance, "winhttp.dll"), "x64 doorstop");
-            await expect(BsArm64Service.getInstance().getLaunchScript(instance)).resolves.toBe(path.join(released, "bs-arm64.sh"));
+            await expect(getLaunchScript()).resolves.toBe(path.join(released, "bs-arm64.sh"));
         });
 
         it("asks for a reinstall with a Proton the release has no files for", async () => {
             linux.getProtonBuild.mockReturnValue("proton-12.0-1-arm64");
-            await expect(BsArm64Service.getInstance().getLaunchScript(instance)).rejects.toMatchObject(outdated);
+            await expect(getLaunchScript()).rejects.toMatchObject(outdated);
+            expect(onWait).not.toHaveBeenCalled();
         });
 
         it("doesn't launch from a bundled file that doesn't match its pin", async () => {
             BS_ARM64_RELEASE.artifacts[ARTIFACT] = "0".repeat(64);
-            await expect(BsArm64Service.getInstance().getLaunchScript(instance)).rejects.toMatchObject(outdated);
+            await expect(getLaunchScript()).rejects.toMatchObject(outdated);
+            expect(onWait).not.toHaveBeenCalled();
             await expect(fs.pathExists(released)).resolves.toBe(false);
         });
     });
@@ -359,6 +415,98 @@ describe("BsArm64Service", () => {
         it("reports a Proton the release has no files for", async () => {
             linux.getProtonBuild.mockReturnValue("proton-12.0-1-arm64");
             await expect(lastValueFrom(BsArm64Service.getInstance().install(VERSION, { mods: true }))).rejects.toMatchObject({ code: BsArm64Error.NO_MATCHING_RELEASE });
+        });
+    });
+
+    describe("installer runs", () => {
+        it("take turns", async () => {
+            const service = BsArm64Service.getInstance();
+            const order: string[] = [];
+            await Promise.all([
+                lastValueFrom(service.install(VERSION, { mods: true }).pipe(tap(() => order.push("1 install")))),
+                lastValueFrom(service.uninstall(VERSION).pipe(tap(() => order.push("2 uninstall")))),
+            ]);
+            expect(new Set(order).size).toBe(2);
+            expect(order).toEqual([...order].sort());
+        });
+
+        it("aren't blocked by a failed one", async () => {
+            const service = BsArm64Service.getInstance();
+            linux.getProtonBuild.mockReturnValue("proton-12.0-1-arm64");
+            await expect(lastValueFrom(service.install(VERSION, { mods: true }))).rejects.toMatchObject({ code: BsArm64Error.NO_MATCHING_RELEASE });
+            linux.getProtonBuild.mockReturnValue("proton-11.0-3-arm64");
+            const progress = await lastValueFrom(service.install(VERSION, { mods: true }).pipe(toArray()));
+            expect(progress.map(p => p.log)).toContain("ran install");
+        });
+    });
+
+    describe("reinstallIfNeeded", () => {
+        const reinstall = async (version: BSVersion = VERSION) => {
+            const service = BsArm64Service.getInstance();
+            const install = jest.spyOn(service, "install");
+            await service.reinstallIfNeeded(version);
+            return install;
+        };
+
+        beforeEach(async () => {
+            await fs.outputFile(path.join(instance, "winhttp.dll"), "x64 doorstop");
+        });
+
+        it("reinstalls with mods once BSIPA put its x64 files back", async () => {
+            const install = await reinstall();
+            expect(install).toHaveBeenCalledTimes(1);
+            expect(install).toHaveBeenCalledWith(VERSION, { mods: true });
+        });
+
+        it("does nothing while the ARM64 files are still in place", async () => {
+            await fs.outputFile(path.join(instance, "winhttp.dll"), "arm64 doorstop");
+            expect(await reinstall()).not.toHaveBeenCalled();
+        });
+
+        it("does nothing for an instance without the native ARM64 build", async () => {
+            await fs.remove(path.join(instance, ".bs-arm64"));
+            expect(await reinstall()).not.toHaveBeenCalled();
+        });
+
+        it("doesn't add mod support to an instance installed without it", async () => {
+            await bundle({ ...READY, mods: false, ready: false });
+            const install = await reinstall();
+            expect(install).toHaveBeenCalledTimes(1);
+            expect(install).toHaveBeenCalledWith(VERSION, { mods: false });
+        });
+
+        it("doesn't install anything when the instance's state can't be read", async () => {
+            BS_ARM64_RELEASE.artifacts[ARTIFACT] = "0".repeat(64);
+            const service = BsArm64Service.getInstance();
+            const install = jest.spyOn(service, "install");
+            await expect(service.reinstallIfNeeded(VERSION)).rejects.toMatchObject({ code: BsArm64Error.CHECKSUM_MISMATCH });
+            expect(install).not.toHaveBeenCalled();
+        });
+
+        it.each(["4.9.9", undefined])("leaves the choice to the user with an untested or unknown BSIPA (%j)", async bsipaVersion => {
+            setBsipa(bsipaVersion);
+            expect(await reinstall()).not.toHaveBeenCalled();
+        });
+
+        it("doesn't need a BSIPA version when BSIPA isn't installed", async () => {
+            setBsipa(undefined);
+            await fs.remove(path.join(instance, "winhttp.dll"));
+            await bundle({ ...READY, ready: false });
+            expect(await reinstall()).toHaveBeenCalledWith(VERSION, { mods: true });
+        });
+
+        it("leaves Steam's own copy to the user", async () => {
+            expect(await reinstall({ ...VERSION, steam: true })).not.toHaveBeenCalled();
+        });
+
+        it("leaves a game that was updated since the install to the user", async () => {
+            await fs.outputFile(path.join(instance, ".bs-arm64", "installed"), "1.44.0\n");
+            expect(await reinstall()).not.toHaveBeenCalled();
+        });
+
+        it("does nothing with a Proton the release has no files for", async () => {
+            linux.getProtonBuild.mockReturnValue("proton-12.0-1-arm64");
+            expect(await reinstall()).not.toHaveBeenCalled();
         });
     });
 

@@ -582,10 +582,12 @@
         "bs-launch": {
             "success": {
                 "titles": {
+                    "BS_ARM64_REINSTALLING": "Updating the ARM64 files",
                     "BS_LAUNCHING": "Iniciando...🚀",
                     "STEAM_LAUNCHING": "Iniciando Steam!"
                 },
                 "msg": {
+                    "BS_ARM64_REINSTALLING": "Beat Saber starts by itself afterwards. This can take a few minutes, longer with a Unity download (about 500 MB).",
                     "BS_LAUNCHING": "Não se esqueça do aquecimento 😉",
                     "STEAM_LAUNCHING": "Beat Saber irá automaticamente iniciar após a Steam."
                 }
@@ -1284,6 +1286,7 @@
         "status-text": {
             "init": "Inicializando...",
             "success": {
+                "BS_ARM64_REINSTALLING": "Updating the ARM64 files...",
                 "BS_LAUNCHING": "Inicializando Beat Saber...",
                 "STEAM_LAUNCHING": "Iniciando Steam...",
                 "STEAM_LAUNCHED": "Steam iniciada com sucesso!",

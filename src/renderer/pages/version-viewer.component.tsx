@@ -18,7 +18,7 @@ import { ModelsPanel } from "renderer/components/models-management/models-panel.
 import { useService } from "renderer/hooks/use-service.hook";
 import { BSLauncherService } from "renderer/services/bs-launcher.service";
 import { CreateLaunchShortcutModal } from "renderer/components/modal/modal-types/create-launch-shortcut-modal.component";
-import { lastValueFrom } from "rxjs";
+import { filter, lastValueFrom, skip } from "rxjs";
 import { NotificationService } from "renderer/services/notification.service";
 import { BsDownloaderService } from "renderer/services/bs-version-download/bs-downloader.service";
 import { useOnUpdate } from "renderer/hooks/use-on-update.hook";
@@ -56,9 +56,15 @@ export function VersionViewer() {
     const navigate = useNavigate();
     const [currentTabIndex, setCurrentTabIndex] = useState(0);
     const modsSlideRef = useRef<ModsSlideRef>(null);
-    const [arm64Status, setArm64Status] = useState<BsArm64Status>();
-    // The native ARM64 tab only exists on ARM64 Linux (e.g. the Steam Frame)
-    const showArm64Tab = !!arm64Status && arm64Status.unsupported !== BsArm64Unsupported.NOT_LINUX_ARM64;
+    // Main answers only once a running ARM64 install has ended, so a reply can come long after the user
+    // switched versions: it is kept with its version, and only the latest request counts
+    const [arm64Loaded, setArm64Loaded] = useState<{ version: BSVersion; status: BsArm64Status }>();
+    const arm64Status = arm64Loaded?.version === state ? arm64Loaded.status : undefined;
+    const arm64Request = useRef(0);
+    const currentVersion = useRef(state);
+    currentVersion.current = state;
+    // The native ARM64 tab only exists on ARM64 Linux (e.g. the Steam Frame), whatever the version
+    const showArm64Tab = !!arm64Loaded && arm64Loaded.status.unsupported !== BsArm64Unsupported.NOT_LINUX_ARM64;
     // Tabs and slides are matched by position, so the indexes come from this list instead of being
     // fixed: maps and models are left out when the Frame build switches them off (shared/frame-features.ts)
     const tabs = ([
@@ -71,13 +77,27 @@ export function VersionViewer() {
     const tabIndex = (tab: VersionTab) => tabs.indexOf(tab);
 
     const loadArm64Status = () => {
-        if (!state) {
+        // Not `state`: an install that ends after the user switched versions still calls an old closure
+        const version = currentVersion.current;
+        if (!version) {
             return;
         }
-        lastValueFrom(arm64.getStatus(state))
-            .then(setArm64Status)
+        arm64Request.current += 1;
+        const request = arm64Request.current;
+        lastValueFrom(arm64.getStatus(version))
+            .then(status => {
+                if (request === arm64Request.current) {
+                    setArm64Loaded({ version, status });
+                }
+            })
             .catch(e => logRenderError("Could not get native ARM64 status", e));
     };
+
+    // A launch may have reinstalled the ARM64 build
+    useOnUpdate(() => {
+        const sub = bsLauncher.versionRunning$.pipe(skip(1), filter(version => !version)).subscribe(() => loadArm64Status());
+        return () => sub.unsubscribe();
+    }, []);
 
     useOnUpdate(() => {
 
@@ -193,7 +213,8 @@ export function VersionViewer() {
 
     const handleTabChange = (index: number) => {
         setCurrentTabIndex(index);
-        // Installing BSIPA in the Mods tab can make a reinstall of the ARM64 build necessary
+        // Installing BSIPA in the Mods tab reinstalls the ARM64 build or, if that failed, makes a
+        // reinstall necessary
         if (tabs[index] === "arm64") {
             loadArm64Status();
         }

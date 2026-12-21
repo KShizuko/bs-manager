@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { app } from "electron";
 import fs from "fs-extra";
 import log from "electron-log";
-import { Observable } from "rxjs";
+import { lastValueFrom, Observable } from "rxjs";
 import { BSVersion } from "shared/bs-version.interface";
 import {
     BS_ARM64_RELEASE,
@@ -56,6 +56,10 @@ export function parseBsArm64Result(lines: string[]): BsArm64ScriptStatus | undef
         }
     }
     return undefined;
+}
+
+function isLinuxArm64(): boolean {
+    return process.platform === "linux" && process.arch === "arm64";
 }
 
 // Proton's version file says e.g. "proton-11.0-2c-arm64" for the tag "proton-11.0-2c"
@@ -187,15 +191,23 @@ export class BsArm64Service {
     // Release files unpacked by this run of BSManager
     private readonly unpacked = new Map<string, Promise<string>>();
 
+    // Settles once every install or uninstall started so far has ended. They take turns: two at once
+    // would write the same files, and all instances share one Wine prefix.
+    private lastRun: Promise<void> = Promise.resolve();
+    private pendingRuns = 0;
+
     private constructor() {}
 
     public async getStatus(version: BSVersion): Promise<BsArm64Status> {
         const status: BsArm64Status = { installed: false, mods: false, ready: false };
 
-        if (process.platform !== "linux" || process.arch !== "arm64") {
+        if (!isLinuxArm64()) {
             status.unsupported = BsArm64Unsupported.NOT_LINUX_ARM64;
             return status;
         }
+
+        // Halfway through a run, e.g. the one after a BSIPA install, the tab would ask for a reinstall
+        await this.lastRun;
 
         // Known even when a check below fails: an instance with the ARM64 files doesn't launch then, so
         // the tab must still offer to uninstall them
@@ -206,27 +218,15 @@ export class BsArm64Service {
         status.mods = status.installed;
 
         status.protonVersion = this.linux.getProtonBuild();
-        if (!tryit(() => this.linux.isArm64Wine()).result) {
-            status.unsupported = BsArm64Unsupported.PROTON_NOT_ARM64;
-            return status;
-        }
-        if (!findBsArm64Artifact(BS_ARM64_RELEASE, status.protonVersion)) {
-            status.unsupported = BsArm64Unsupported.NO_RELEASE;
-            return status;
-        }
-
         status.supportedVersions = BS_ARM64_RELEASE.bsVersions;
-        if (!status.supportedVersions.includes(version.BSVersion)) {
-            status.unsupported = BsArm64Unsupported.VERSION_NOT_SUPPORTED;
+        status.unsupported = this.findUnsupported(version);
+        if (status.unsupported) {
             return status;
         }
 
         if (status.installed) {
             // When the installer can't tell, the tab must still offer to reinstall or uninstall
-            const state = await this.inspect(versionPath).catch((error): undefined => {
-                log.error("Could not read the native ARM64 state of", versionPath, error);
-                return undefined;
-            });
+            const state = await this.tryInspect(versionPath);
             status.mods = state?.script?.mods ?? status.mods;
             status.ready = !!state?.ready;
             status.installedRelease = state?.script?.installedRelease ?? undefined;
@@ -248,23 +248,86 @@ export class BsArm64Service {
     }
 
     /**
-     * The bundled bs-arm64.sh, which launches this native ARM64 instance; undefined if the instance
-     * isn't one. Throws if the instance needs a reinstall first: Proton changed since the install (or
-     * is one the bundled release has no files for), another release patched it, or BSIPA put its x64
-     * files back.
+     * Runs the bundled installer again for an instance that needs it: after BSIPA put its x64 files
+     * back, a Proton update, or with another bundled release. The user doesn't have to do it, because
+     * they would get the same release from the ARM64 tab. Mod support stays as it was installed.
+     *
+     * Leaves the decision to the user (the launch and the tab ask for the reinstall) if:
+     * - it's Steam's own copy. Started from Steam it runs in another Wine prefix, so the installer
+     *   doesn't see that it's running;
+     * - the game was updated since the install: the installer's backups are from the older version;
+     * - BSIPA is installed in a version that is unknown or that the release wasn't tested with:
+     *   reinstalling may then mean giving up the mods.
      */
-    public async getLaunchScript(versionPath: string): Promise<string | undefined> {
-        if (!(await this.isInstalled(versionPath))) {
-            return undefined;
+    public async reinstallIfNeeded(version: BSVersion, onStart?: () => void): Promise<void> {
+        await this.lastRun;
+        const versionPath = await this.localVersions.getVersionPath(version);
+        if (version.steam || this.findUnsupported(version) || !(await this.isInstalled(versionPath))) {
+            return;
         }
-        const state = await this.inspect(versionPath).catch((error): undefined => {
-            log.error("Could not read the native ARM64 state of", versionPath, error);
-            return undefined;
-        });
-        if (!state?.ready) {
-            throw new CustomError("The native ARM64 instance needs a reinstall", BSLaunchError.BS_ARM64_OUTDATED);
+        const { script, ready } = await this.inspect(versionPath);
+        if (ready || !script?.installed) {
+            return;
         }
-        return path.join(state.dir, "bs-arm64.sh");
+        const installedFor = (await fs.readFile(path.join(versionPath, INSTALLED_FILE), "utf8")).trim();
+        if (installedFor !== version.BSVersion) {
+            log.warn("The native ARM64 build isn't reinstalled: it was installed into Beat Saber", installedFor);
+            return;
+        }
+        if (script.mods && await fs.pathExists(path.join(versionPath, "winhttp.dll"))) {
+            const bsipaVersion = await BsModsManagerService.getInstance().getInstalledBsipaVersion(version);
+            if (bsArm64ModsUnavailable(BS_ARM64_RELEASE, bsipaVersion)) {
+                log.warn("The native ARM64 build isn't reinstalled: not tested with BSIPA", bsipaVersion ?? "(unknown version)");
+                return;
+            }
+        }
+        log.info("The native ARM64 files are outdated, reinstalling them in", versionPath);
+        onStart?.();
+        await lastValueFrom(this.install(version, { mods: script.mods }));
+    }
+
+    /**
+     * The bundled bs-arm64.sh, which launches this native ARM64 instance; undefined if the instance
+     * isn't one. Waits for running installs and reinstalls an outdated instance first; `onWait` is
+     * called once when either takes time. Throws if the instance is still outdated then: the bundled
+     * release has no files for the selected Proton, reinstallIfNeeded left it to the user, or the
+     * installer failed.
+     */
+    public async getLaunchScript(version: BSVersion, versionPath: string, onWait?: () => void): Promise<string | undefined> {
+        let told = false;
+        const tellWaiting = () => {
+            if (!told) {
+                told = true;
+                onWait?.();
+            }
+        };
+
+        let reinstalled = false;
+        for (;;) {
+            // The game must not start while its files are being replaced
+            if (this.pendingRuns > 0) {
+                tellWaiting();
+            }
+            const run = this.lastRun;
+            await run;
+
+            const state = await this.isInstalled(versionPath) ? await this.tryInspect(versionPath) : null;
+            if (run !== this.lastRun) {
+                continue; // another run started meanwhile, and what was just read may not hold any more
+            }
+            if (state === null) {
+                return undefined;
+            }
+            if (state?.ready) {
+                return path.join(state.dir, "bs-arm64.sh");
+            }
+            if (reinstalled) {
+                throw new CustomError("The native ARM64 instance needs a reinstall", BSLaunchError.BS_ARM64_OUTDATED);
+            }
+            reinstalled = true;
+            await this.reinstallIfNeeded(version, tellWaiting)
+                .catch(error => log.error("Could not reinstall the native ARM64 build before the launch", error));
+        }
     }
 
     // === Release === //
@@ -315,12 +378,18 @@ export class BsArm64Service {
 
     private runOnVersion(version: BSVersion, command: "install" | "uninstall", artifact: () => string, options: string[] = []): Observable<BsArm64Progress> {
         return new Observable<BsArm64Progress>(obs => {
-            (async () => {
+            const turn = this.lastRun.then(async () => {
                 const versionPath = await this.localVersions.getVersionPath(version);
                 const dir = await this.prepareRelease(artifact());
                 obs.next({ log: `Using bs-arm64 ${BS_ARM64_RELEASE.tag}` });
                 await this.runInstaller(dir, [command, versionPath, ...this.prefixArgs(), ...options], msg => obs.next(msg));
-            })().then(() => obs.complete(), err => obs.error(err));
+            });
+            this.pendingRuns += 1;
+            // A failed run must not block the next one
+            this.lastRun = turn.catch(() => {}).then(() => {
+                this.pendingRuns -= 1;
+            });
+            turn.then(() => obs.complete(), err => obs.error(err));
         });
     }
 
@@ -350,6 +419,28 @@ export class BsArm64Service {
             && !!script.installedProton && script.installedProton === script.protonBuild
             && !(script.mods && await hasX64ModLoader(versionPath, dir));
         return { dir, script, ready };
+    }
+
+    /** Like inspect, but undefined when the state can't be read. */
+    private tryInspect(versionPath: string) {
+        return this.inspect(versionPath).catch((error): undefined => {
+            log.error("Could not read the native ARM64 state of", versionPath, error);
+            return undefined;
+        });
+    }
+
+    /** Why the bundled release can't be installed for this version here. */
+    private findUnsupported(version: BSVersion): BsArm64Unsupported | undefined {
+        if (!isLinuxArm64()) {
+            return BsArm64Unsupported.NOT_LINUX_ARM64;
+        }
+        if (!tryit(() => this.linux.isArm64Wine()).result) {
+            return BsArm64Unsupported.PROTON_NOT_ARM64;
+        }
+        if (!this.findArtifact()) {
+            return BsArm64Unsupported.NO_RELEASE;
+        }
+        return BS_ARM64_RELEASE.bsVersions.includes(version.BSVersion) ? undefined : BsArm64Unsupported.VERSION_NOT_SUPPORTED;
     }
 
     /** The installer's view of the instance. */

@@ -105,9 +105,17 @@ servers (about 500 MB, once) and checks them against fixed checksums.
 3. When the log ends with `done`, the version is native. Launch it as usual. **Uninstall** puts the
    x64 files back.
 
-   Press **Reinstall** after you install or update **BSIPA** in the Mods tab (that puts BSIPA's x64
-   files back), after a Proton update, and after a BSManager update with a new bs-arm64 release.
-   Until then BSManager doesn't start the version and says that a reinstall is needed.
+   BSManager reinstalls the ARM64 files by itself when they are outdated: after you install or update
+   **BSIPA** in the Mods tab (that puts BSIPA's x64 files back), and at the next launch after a Proton
+   update or a BSManager update with a new bs-arm64 release. That launch takes longer, and it needs
+   internet if the release uses other Unity files (about 500 MB).
+
+   If that fails, BSManager doesn't start the version and asks you to press **Reinstall** in the ARM64
+   tab, where the log shows what's wrong. It also asks instead of reinstalling by itself for Steam's
+   own copy of the game, after a game update, and with a BSIPA version the release wasn't tested with.
+
+   If you installed the ARM64 build without mod support and add BSIPA later, tick **Mod support
+   (BSIPA)** and press **Reinstall**; until then mods don't load.
 
    If Proton updates to a build this BSManager's bs-arm64 release has no files for, the tab says so.
    Wait for a BSManager update, or press **Uninstall** to play the x64 version meanwhile.

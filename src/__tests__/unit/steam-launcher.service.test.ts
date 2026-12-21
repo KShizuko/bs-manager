@@ -288,11 +288,24 @@ describe("SteamLauncherService launch events and plan", () => {
         const { done } = launch(service, steamVersion({ command: "gamemoderun %command%" }));
         await completeUntracked(wrapper, done);
 
-        expect(ports.bsArm64.getLaunchScript).toHaveBeenCalledWith(BS_FOLDER);
+        expect(ports.bsArm64.getLaunchScript).toHaveBeenCalledWith(steamVersion().version, BS_FOLDER, expect.any(Function));
         expect(plannedLaunch(ports).plan).toMatchObject({
             cmdlet: "gamemoderun",
             args: ["bash", "/cache/bs-arm64/bs-arm64.sh", "launch", BS_FOLDER, "--prefix", "/bsm/compatdata", "--proton", "/proton", "--"],
         });
+    });
+
+    it("says when the native ARM64 files are reinstalled before the launch", async () => {
+        const { service, ports, wrapper } = buildLauncher({ platform: "linux" });
+        jest.mocked(ports.bsArm64.getLaunchScript).mockImplementation(async (_version, _path, onReinstall) => {
+            onReinstall?.();
+            return "/cache/bs-arm64/bs-arm64.sh";
+        });
+
+        const { done, events } = launch(service, steamVersion());
+        await completeUntracked(wrapper, done);
+
+        expect(events).toEqual([{ type: "BS_ARM64_REINSTALLING" }, { type: "BS_LAUNCHING" }]);
     });
 
     it("launches through Proton without elevation on Linux", async () => {

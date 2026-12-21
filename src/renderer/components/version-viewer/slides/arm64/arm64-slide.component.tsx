@@ -5,14 +5,17 @@ import { BS_ARM64_REPOSITORY, BsArm64Progress, BsArm64Status } from "shared/mode
 import { BsmButton } from "renderer/components/shared/bsm-button.component";
 import { BsmCheckbox } from "renderer/components/shared/bsm-checkbox.component";
 import { BsmLink } from "renderer/components/shared/bsm-link.component";
+import { useObservable } from "renderer/hooks/use-observable.hook";
 import { useService } from "renderer/hooks/use-service.hook";
 import { useTranslationV2 } from "renderer/hooks/use-translation.hook";
 import { BsArm64Service } from "renderer/services/bs-arm64.service";
+import { BSLauncherService } from "renderer/services/bs-launcher.service";
 import { NotificationService } from "renderer/services/notification.service";
 
 type Props = {
     version: BSVersion;
-    status: BsArm64Status;
+    // Undefined until it's known for this version
+    status: BsArm64Status | undefined;
     onStatusChange: () => void;
 };
 
@@ -21,10 +24,15 @@ const MAX_LOG_LINES = 300;
 export function Arm64Slide({ version, status, onStatusChange }: Props) {
     const { text: t } = useTranslationV2();
     const arm64 = useService(BsArm64Service);
+    const launcher = useService(BSLauncherService);
     const notification = useService(NotificationService);
 
     const [mods, setMods] = useState(true);
-    const [busy, setBusy] = useState(false);
+    const [running, setRunning] = useState(false);
+    // Files must not change while the game starts or runs; all versions share the Wine prefix
+    const gameRunning = useObservable(() => launcher.versionRunning$);
+    // No status yet: it isn't known what the buttons would do to this version
+    const busy = running || !!gameRunning || !status;
     const [logLines, setLogLines] = useState<string[]>([]);
     const logRef = useRef<HTMLPreElement>(null);
 
@@ -46,7 +54,7 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
             ? arm64.install(version, { mods })
             : arm64.uninstall(version);
 
-        setBusy(true);
+        setRunning(true);
         setLogLines([]);
 
         obs.subscribe({
@@ -56,7 +64,7 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
                 }
             },
             error: (e: { code?: string; message?: string }) => {
-                setBusy(false);
+                setRunning(false);
                 setLogLines(lines => [...lines, e?.message ?? String(e)]);
                 const code = e?.code?.startsWith("BS_ARM64_") ? e.code : "BS_ARM64_INSTALLER_FAILED";
                 notification.notifyError({
@@ -66,7 +74,7 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
                 onStatusChange();
             },
             complete: () => {
-                setBusy(false);
+                setRunning(false);
                 notification.notifySuccess({ title: `pages.version-viewer.arm64.notifications.${action}-success` });
                 onStatusChange();
             },
@@ -121,9 +129,9 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
                         <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
                             <span className="font-bold">{t("pages.version-viewer.arm64.status")}</span>
                             <span>
-                                {status?.installed
-                                    ? t(status.mods ? "pages.version-viewer.arm64.installed-mods" : "pages.version-viewer.arm64.installed-no-mods", { release: status.installedRelease ?? "?" })
-                                    : t("pages.version-viewer.arm64.not-installed")}
+                                {status?.installed && t(status.mods ? "pages.version-viewer.arm64.installed-mods" : "pages.version-viewer.arm64.installed-no-mods", { release: status.installedRelease ?? "?" })}
+                                {status && !status.installed && t("pages.version-viewer.arm64.not-installed")}
+                                {!status && "..."}
                             </span>
                             <span className="font-bold">Proton</span>
                             <span>{status?.protonVersion ?? "?"}</span>

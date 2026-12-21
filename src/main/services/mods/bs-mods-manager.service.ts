@@ -22,6 +22,7 @@ import { BsmShellLog, bsmSpawn } from "main/helpers/os.helpers";
 import { setDotNet32BitRequired } from "main/helpers/dotnet.helpers";
 import { BbmFullMod, BbmModVersion, ExternalMod } from "../../../shared/models/mods/mod.interface";
 import { SteamService } from "../steam.service";
+import { BsArm64Service } from "../bs-arm64.service";
 import { planPrefixCommand, PrefixCommandPlan } from "../bs-launcher/launch-plan";
 import { ModsGridStatus } from "shared/models/mods/mod-ipc.model";
 import { getModsState } from "shared/helpers/mods-plan.helpers";
@@ -364,12 +365,16 @@ export class BsModsManagerService {
             return extracted;
         }
 
-        // In a native ARM64 instance this puts BSIPA's x64 files back. The ARM64 tab and the launch
-        // then ask for a reinstall (bs-arm64.service.ts); installing a mod never runs that installer.
         const res = await this.executeIPA(version, ["-n"]).catch(e => {
             log.error(e);
             return false;
         });
+        if (res) {
+            // In a native ARM64 instance BSIPA's x64 files are back now. BSIPA itself is installed even
+            // if this fails: the next launch then tries again
+            await BsArm64Service.getInstance().reinstallIfNeeded(version)
+                .catch(e => log.error("Could not reinstall the native ARM64 build after a BSIPA change", e));
+        }
         return res;
     }
 
@@ -486,6 +491,11 @@ export class BsModsManagerService {
     private async confinedModFile(versionPath: string, relativePath: unknown): Promise<string | null> {
         const relative = await resolveRelativeFolder(versionPath, relativePath).catch((): null => null);
         return relative && path.join(versionPath, relative);
+    }
+
+    /** Installed BSIPA version; undefined if there is none or BeatMods doesn't know it. */
+    public async getInstalledBsipaVersion(version: BSVersion): Promise<string | undefined> {
+        return (await this.getBsipaInstalled(version))?.modVersion;
     }
 
     /** Installed BSIPA version, else the one BeatMods offers for this game version. */

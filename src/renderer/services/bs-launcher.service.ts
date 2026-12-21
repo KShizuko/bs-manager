@@ -58,7 +58,9 @@ export class BSLauncherService {
                     return;
                 }
                 if(event.type === BSLaunchEvent.STEAM_LAUNCHED){ return; }
-                this.notificationService.notifySuccess({title: `notifications.bs-launch.success.titles.${event.type}`, desc: `notifications.bs-launch.success.msg.${event.type}`});
+                // Shown longer: it explains why the game doesn't start yet
+                const duration = event.type === BSLaunchEvent.BS_ARM64_REINSTALLING ? sToMs(30) : undefined;
+                this.notificationService.notifySuccess({title: `notifications.bs-launch.success.titles.${event.type}`, desc: `notifications.bs-launch.success.msg.${event.type}`, duration});
             },
             error: (err: CustomError) => {
                 if (err?.code?.startsWith("generic.")) {

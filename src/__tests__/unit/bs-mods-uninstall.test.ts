@@ -12,6 +12,7 @@ jest.mock("main/services/bs-local-version.service", () => ({ BSLocalVersionServi
 jest.mock("main/services/request.service", () => ({ RequestService: { getInstance: jest.fn() } }));
 jest.mock("main/services/linux.service", () => ({ LinuxService: { getInstance: jest.fn() } }));
 jest.mock("main/services/steam.service", () => ({ SteamService: { getInstance: jest.fn() } }));
+jest.mock("main/services/bs-arm64.service", () => ({ BsArm64Service: { getInstance: jest.fn() } }));
 jest.mock("main/helpers/os.helpers", () => ({ bsmSpawn: jest.fn() }));
 jest.mock("main/helpers/dotnet.helpers", () => ({ setDotNet32BitRequired: jest.fn() }));
 jest.mock("main/models/bsm-zip-extractor.class", () => ({ BsmZipExtractor: {} }));

@@ -291,7 +291,8 @@ export class SteamLauncherService implements StoreLauncherInterface{
             }
 
             const bsArm64LaunchScript = this.ports.session.platform === "linux"
-                ? await this.ports.bsArm64.getLaunchScript(bsFolderPath)
+                ? await this.ports.bsArm64.getLaunchScript(launchOptions.version, bsFolderPath,
+                    () => obs.next({type: BSLaunchEvent.BS_ARM64_REINSTALLING}))
                 : undefined;
             const plan = await planLaunch(
                 { store: "steam", launchOptions, gameFolder: bsFolderPath, bsArm64LaunchScript },
