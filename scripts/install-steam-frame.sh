@@ -5,12 +5,12 @@
 #   curl -fsSL .../install.sh | bash -s -- --uninstall
 #
 # Puts the ARM64 AppImage at ~/Applications/BSManager.AppImage (a stable name, so
-# BSManager's auto-updater keeps replacing the same file), adds a menu entry with
-# icon, and registers BSManager for the beatsaver://, bsplaylist://, modelsaber:// and
-# web+bsmap:// links of BeatSaver's "OneClick" buttons (bsmanager:// is unregistered).
+# BSManager's auto-updater keeps replacing the same file) and adds a menu entry with
+# icon. It registers no link schemes, and removes the bsmanager:// and OneClick
+# (beatsaver://, bsplaylist://, modelsaber://, web+bsmap://) registrations of older versions.
 #
 # Options:
-#   --uninstall       remove the AppImage, menu entry, icon and bsmanager:// registration
+#   --uninstall       remove the AppImage, menu entry, icon and old link registrations
 #                     (data in ~/.local/share/BSManager and ~/.config/bs-manager stays)
 #   --appimage FILE   install a local AppImage instead of downloading the latest release
 #
@@ -23,29 +23,36 @@ APPIMAGE=$APP_DIR/BSManager.AppImage
 DESKTOP_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/applications
 ICON_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps
 DESKTOP_FILE=$DESKTOP_DIR/bs-manager.desktop
-SCHEMES=(beatsaver bsplaylist modelsaber web+bsmap)
+# Link schemes older versions (this script and BSManager itself) made BSManager the handler of.
+# bsmanager:// let any web page start a launch. The OneClick schemes belong to features this build
+# doesn't have (src/shared/frame-features.ts in the BSManager source).
+OLD_SCHEMES=(bsmanager beatsaver bsplaylist modelsaber web+bsmap)
 
 log() { echo "==> $*"; }
 die() { echo "error: $*" >&2; exit 1; }
 
-# Older versions (this script and BSManager itself) made BSManager the bsmanager:// handler, which
-# let any web page start a launch. Remove only an entry that names BSManager alone.
-unregister_bsmanager_scheme() {
-    local list
+# Remove only an entry that names BSManager alone. The schemes hold no regex characters (+ is
+# literal in basic regular expressions).
+unregister_old_schemes() {
+    local list scheme entry
     for list in "${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list" "$DESKTOP_DIR/mimeapps.list"; do
-        if [ -f "$list" ] && grep -q '^x-scheme-handler/bsmanager=bs-manager\(\.desktop\)\?;\?$' "$list"; then
-            if sed -i --follow-symlinks '/^x-scheme-handler\/bsmanager=bs-manager\(\.desktop\)\?;\?$/d' "$list"; then
-                log "unregistered bsmanager:// links in $list"
+        [ -f "$list" ] || continue
+        for scheme in "${OLD_SCHEMES[@]}"; do
+            entry="x-scheme-handler/$scheme=bs-manager\(\.desktop\)\?;\?"
+            grep -q "^$entry\$" "$list" || continue
+            # % as the address delimiter: the entry holds a slash but no %
+            if sed -i --follow-symlinks "\\%^$entry\$%d" "$list"; then
+                log "unregistered $scheme:// links in $list"
             else
                 log "could not edit $list"
             fi
-        fi
+        done
     done
 }
 
 uninstall() {
     rm -f "$APPIMAGE" "$DESKTOP_FILE" "$ICON_DIR/bs-manager.png"
-    unregister_bsmanager_scheme
+    unregister_old_schemes
     command -v update-desktop-database >/dev/null && update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
     log "BSManager removed (your data in ~/.local/share/BSManager is kept)"
 }
@@ -89,18 +96,13 @@ install_appimage() { # <AppImage>
         "$APPIMAGE" --appimage-extract "usr/share/icons/hicolor/256x256/apps/bs-manager.png" >/dev/null) ||
         die "could not read the menu entry from the AppImage (is FUSE/squashfs available?)"
     cp "$TMP/squashfs-root/usr/share/icons/hicolor/256x256/apps/bs-manager.png" "$ICON_DIR/bs-manager.png"
+    # No MimeType line: an older AppImage's entry would make BSManager a handler of link schemes again
     sed -e "s|^Exec=AppRun|Exec=\"$APPIMAGE\"|" -e "s|^TryExec=.*||" -e "s|^Icon=.*|Icon=$ICON_DIR/bs-manager.png|" \
-        "$TMP/squashfs-root/bs-manager.desktop" > "$DESKTOP_FILE"
+        -e '/^MimeType=/d' "$TMP/squashfs-root/bs-manager.desktop" > "$DESKTOP_FILE"
     grep -q '^Exec="' "$DESKTOP_FILE" || die "unexpected menu entry in the AppImage"
 
     command -v update-desktop-database >/dev/null && update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
-    unregister_bsmanager_scheme
-    if command -v xdg-mime >/dev/null; then
-        for scheme in "${SCHEMES[@]}"; do
-            xdg-mime default bs-manager.desktop "x-scheme-handler/$scheme"
-        done
-        log "registered for ${SCHEMES[*]/%/://} links"
-    fi
+    unregister_old_schemes
     log "done: start BSManager from the menu, or run $APPIMAGE"
 }
 

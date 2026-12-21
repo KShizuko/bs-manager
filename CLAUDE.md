@@ -2,7 +2,7 @@
 
 BSManager (Electron + React, TypeScript), forked for the Steam Frame (ARM64 Linux). It downloads
 Beat Saber versions from Steam with the user's Steam login, so it handles credentials, and it
-installs mods, maps and the native ARM64 build (bs-arm64). This fork hardens it. The goal is
+installs mods and the native ARM64 build (bs-arm64). This fork hardens it. The goal is
 releases built from source in CI with build-provenance attestations. So far there is a build-only
 CI (`.github/workflows/ci.yml`); the release workflow is still to come. It is a permanent fork and
 is never upstreamed.
@@ -15,14 +15,18 @@ is never upstreamed.
 - `release/app/`: the packaged app's own `package.json` (native modules) and lockfile
 - `electron-builder.config.js`, `electron.vite.config.mts`, `.erb/scripts/`: build and packaging
 - `src/main/services/bs-arm64.service.ts`: the ARM64 tab (installs bs-arm64 into an instance)
+- `src/shared/frame-features.ts`: the central list of features the Frame build switches off (maps,
+  playlists, models, OneClick links); only their entry points read it, their code stays as upstream's
 
 ## Trust model (don't weaken)
 
 The inherited code doesn't meet all of this yet. Open audit findings include:
 - the ARM64 tab fetching `releases/latest`;
-- OneClick links (`bsplaylist://` fetches any URL once confirmed);
+- OneClick links (`bsplaylist://` fetches any URL once confirmed): dormant while switched off in
+  `src/shared/frame-features.ts`; fix before re-enabling;
 - the updater, which points at Zagrios' releases;
-- the map search cache (`song_details_cache_v1.gz`), fetched from Zagrios' beat-saber-scraped-maps master;
+- the map search cache (`song_details_cache_v1.gz`), fetched from Zagrios' beat-saber-scraped-maps
+  master: dormant while switched off in `src/shared/frame-features.ts`; fix before re-enabling;
 - the `allowBuilds` entries, which have no stated reasons yet.
 
 New code must meet the model, and every change moves existing code towards it.

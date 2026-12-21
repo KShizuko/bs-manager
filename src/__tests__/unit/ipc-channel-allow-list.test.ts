@@ -2,12 +2,15 @@ import { randomUUID } from "crypto";
 import { lastValueFrom } from "rxjs";
 import {
     IPC_LOG_ERROR_CHANNEL,
+    IPC_ROUTES,
     isAllowedReceiveChannel,
     isAllowedSendChannel,
     isIpcRoute,
     isReplyChannelFor,
 } from "shared/models/ipc/ipc-channel-allow-list";
 import { IpcService } from "renderer/services/ipc.service";
+import { FRAME_FEATURES, isFrameFeatureEnabled } from "shared/frame-features";
+import { IpcChannels } from "shared/models/ipc/ipc-routes";
 
 jest.mock("serialize-error", () => ({ deserializeError: (error: unknown) => error }));
 
@@ -79,6 +82,72 @@ describe("IPC channel allow-list", () => {
         expect(isReplyChannelFor("bs.uninstall", `bs.uninstall_responce_${ID}_complete`)).toBe(false);
         expect(isReplyChannelFor("bs.uninstall", "close-window")).toBe(false);
         expect(isReplyChannelFor("bs.uninstall", undefined)).toBe(false);
+    });
+});
+
+describe("IPC routes of features the Frame build doesn't have", () => {
+    const routes = Object.keys(IPC_ROUTES) as IpcChannels[];
+    const disabled = routes.filter(route => !isFrameFeatureEnabled(...IPC_ROUTES[route]));
+    const kept = routes.filter(route => isFrameFeatureEnabled(...IPC_ROUTES[route]));
+
+    it("switches off maps, playlists, models and OneClick links", () => {
+        expect(FRAME_FEATURES).toEqual({ maps: false, playlists: false, models: false, oneClick: false });
+    });
+
+    it("classifies every route by features the central list knows", () => {
+        const features = Object.keys(FRAME_FEATURES);
+        for (const route of routes) {
+            IPC_ROUTES[route].forEach(feature => expect(features).toContain(feature));
+        }
+        expect(IPC_ROUTES["bs-mods.install-mods"]).toEqual([]);
+        expect(IPC_ROUTES["link-version-folder-action"]).toEqual([]);
+        expect(IPC_ROUTES["bsv-search-map"]).toEqual(["maps"]);
+        expect(IPC_ROUTES["install-playlist-file"]).toEqual(["maps", "playlists"]);
+        expect(IPC_ROUTES["search-models"]).toEqual(["models"]);
+        expect(IPC_ROUTES["register-playlists-deep-link"]).toEqual(["maps", "playlists", "oneClick"]);
+    });
+
+    it("leaves out exactly the maps, playlists, models and OneClick routes", () => {
+        expect([...disabled].sort()).toEqual([
+            "bs-maps.download-map", "bs-maps.import-maps", "bsv-get-map-details-by-id", "bsv-get-map-details-from-hashs",
+            "bsv-get-playlist-details-by-id", "bsv-search-map", "bsv-search-playlist", "delete-maps", "delete-models",
+            "delete-playlist", "download-model", "download-playlist", "export-maps", "export-models", "export-playlists",
+            "get-maps-info-from-cache", "get-version-models", "get-version-playlists-details", "import-playlists",
+            "install-playlist-file", "is-map-deep-links-enabled", "is-models-deep-links-enabled",
+            "is-playlists-deep-links-enabled", "last-downloaded-map", "load-version-maps", "ms-get-model-by-id",
+            "one-click-install-map", "one-click-install-model", "one-click-install-playlist", "register-maps-deep-link",
+            "register-models-deep-link", "register-playlists-deep-link", "search-models", "unregister-maps-deep-link",
+            "unregister-models-deep-link", "unregister-playlists-deep-link",
+        ].sort());
+    });
+
+    it("refuses their requests, replies and teardowns", () => {
+        for (const route of disabled) {
+            const reply = `${route}_responce_${ID}`;
+            expect(isIpcRoute(route)).toBe(false);
+            expect(isAllowedSendChannel(route)).toBe(false);
+            expect(isAllowedSendChannel(`${reply}_teardown`)).toBe(false);
+            expect(isAllowedReceiveChannel(reply)).toBe(false);
+            expect(isAllowedReceiveChannel(`${reply}_complete`)).toBe(false);
+            expect(isReplyChannelFor(route, reply)).toBe(false);
+        }
+    });
+
+    it("allows every other route", () => {
+        expect(kept).toEqual(expect.arrayContaining([
+            "bs-steam-download", "bs-version.installed-versions", "bs-mods.install-mods", "bs-arm64.install",
+            "bs-launch.launch", "create-launch-shortcut", "get-linked-folders", "link-version-folder-action",
+            "static-configuration.set", "choose-folder",
+        ]));
+        expect(kept).toHaveLength(routes.length - disabled.length);
+        for (const route of kept) {
+            const reply = `${route}_responce_${ID}`;
+            expect(isIpcRoute(route)).toBe(true);
+            expect(isAllowedSendChannel(route)).toBe(true);
+            expect(isAllowedSendChannel(`${reply}_teardown`)).toBe(true);
+            expect(isAllowedReceiveChannel(reply)).toBe(true);
+            expect(isReplyChannelFor(route, reply)).toBe(true);
+        }
     });
 });
 

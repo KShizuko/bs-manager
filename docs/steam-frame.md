@@ -6,9 +6,8 @@ This fork runs on the Steam Frame (ARM64 SteamOS). Installing it takes one comma
 curl -fsSL https://github.com/DaVarga/bs-manager/releases/latest/download/install.sh | bash
 ```
 
-It installs BSManager to `~/Applications/BSManager.AppImage`, adds it to the app menu (a `.desktop`
-entry with icon), and lets BeatSaver's **OneClick** buttons open it. BSManager asks before it
-downloads anything from such a link. Links never start the game.
+It installs BSManager to `~/Applications/BSManager.AppImage` and adds it to the app menu (a
+`.desktop` entry with icon).
 
 There are two ways to run the command. On the Frame itself you type with the on-screen keyboard.
 From a PC over SSH you can use a real keyboard, or just paste.
@@ -138,6 +137,20 @@ arguments, and `%command%` as a word of its own for where the game goes (without
 arguments of the game). Words are separated by spaces; `'…'` or `"…"` keep spaces inside one word.
 Everything else is passed as written: no `$VAR` or `~` expansion, no `$(…)` or backticks, no
 backslash escapes, and no `|`, `;`, `&&` or `>`.
+
+## Not included in this build
+
+This build keeps version downloads, mods, the ARM64 tab, launching and shortcuts, settings and
+shared folders. It leaves out:
+
+- **Maps:** the map browser (BeatSaver), the installed maps list with its preview, delete, import
+  and export. Shared folders can still share a version's `CustomLevels` folder with other versions.
+- **Playlists:** browsing, installing, deleting and exporting playlists, and opening `.bplist`
+  files with BSManager. They need a PlaylistManager plugin, which doesn't exist for 1.44.1 yet.
+- **Models:** browsing and downloading from ModelSaber, and the installed models list.
+- **OneClick links:** BeatSaver's and ModelSaber's OneClick buttons (`beatsaver://`, `bsplaylist://`,
+  `modelsaber://`, `web+bsmap://`) don't open BSManager. Running the install command again removes
+  the registration an older version made.
 
 ## Shortcuts from older versions
 

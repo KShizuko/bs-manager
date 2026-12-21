@@ -4,6 +4,8 @@ import { isAppIpcSender, isAppPageUrl } from "main/helpers/ipc-sender.helpers";
 import { IpcService } from "main/services/ipc.service";
 import { resolveHtmlPath } from "main/util";
 import { IpcChannels } from "shared/models/ipc/ipc-routes";
+import { IPC_ROUTES } from "shared/models/ipc/ipc-channel-allow-list";
+import { isFrameFeatureEnabled } from "shared/frame-features";
 
 jest.mock("electron", () => ({
     ipcMain: { on: jest.fn(), removeListener: jest.fn() },
@@ -160,14 +162,14 @@ describe("IpcService dispatch", () => {
     });
 
     it("drops a message from a foreign frame and logs it without its content", () => {
-        const { listener, proxy } = register("delete-models");
+        const { listener, proxy } = register("bs-arm64.uninstall");
 
         proxy(buildEvent(previewPage, { subframe: true }), request);
 
         expect(listener).not.toHaveBeenCalled();
         expect(log.warn).toHaveBeenCalledTimes(1);
         const logged = JSON.stringify((log.warn as jest.Mock).mock.calls);
-        expect(logged).toContain("delete-models");
+        expect(logged).toContain("bs-arm64.uninstall");
         expect(logged).not.toContain("SECRET-ARGUMENT");
         expect(logged).not.toContain("ArcViewer");
     });
@@ -187,7 +189,7 @@ describe("IpcService dispatch", () => {
     });
 
     it("logs the first drop per channel and origin, not every one", () => {
-        const { proxy } = register("delete-playlist");
+        const { proxy } = register("bs-mods.uninstall-all-mods");
 
         for (let i = 0; i < 50; i++) {
             proxy(buildEvent(previewPage), request);
@@ -205,5 +207,19 @@ describe("IpcService dispatch", () => {
         proxy(buildEvent(appPage), request);
         expect(listener).toHaveBeenCalledTimes(1);
         expect(ipc.removeListener).toHaveBeenCalledWith("bs.uninstall", proxy);
+    });
+
+    it("registers no handler for the routes of features the Frame build doesn't have", () => {
+        const disabled = (Object.keys(IPC_ROUTES) as IpcChannels[]).filter(route => !isFrameFeatureEnabled(...IPC_ROUTES[route]));
+        expect(disabled).toEqual(expect.arrayContaining(["delete-maps", "delete-playlist", "search-models", "register-maps-deep-link"]));
+
+        for (const route of disabled) {
+            IpcService.getInstance().on(route, jest.fn(), fakeIpc);
+            IpcService.getInstance().once(route, jest.fn(), fakeIpc);
+        }
+        expect(ipc.on).not.toHaveBeenCalled();
+
+        IpcService.getInstance().on("bs-mods.install-mods", jest.fn(), fakeIpc);
+        expect(ipc.on).toHaveBeenCalledWith("bs-mods.install-mods", expect.any(Function));
     });
 });

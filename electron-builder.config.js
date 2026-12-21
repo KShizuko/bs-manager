@@ -46,17 +46,10 @@ const config = {
             "./build/icons/png",
             "./assets/scripts/bs-downloader"
         ],
-        // No bsmanager://: any web page could open it, and it used to start launches. Shortcuts
-        // start BSManager with --launch=<id> instead.
-        protocols: {
-            name: "BSManager",
-            schemes: [
-                "beatsaver",
-                "bsplaylist",
-                "modelsaber",
-                "web+bsmap",
-            ],
-        },
+        // No link schemes. bsmanager://: any web page could open it, and it used to start launches;
+        // shortcuts start BSManager with --launch=<id> instead. The OneClick schemes (beatsaver,
+        // bsplaylist, modelsaber, web+bsmap) belong to features the Frame build doesn't have
+        // (src/shared/frame-features.ts); they go back here with oneClick.
     },
     deb: {
         fpm: ["--after-install=build/after-install.sh"],
@@ -100,14 +93,9 @@ const config = {
         provider: "github",
         owner: "Zagrios",
     },
-    fileAssociations: [
-        {
-            ext: "bplist",
-            description: "Beat Saber Playlist (BSManager)",
-            icon: "./assets/bsm_file.ico",
-            role: "Viewer",
-        },
-    ],
+    // No .bplist file association: opening a playlist file installs it, and the Frame build has no
+    // playlists or OneClick (src/shared/frame-features.ts). It used to be
+    // { ext: "bplist", description: "Beat Saber Playlist (BSManager)", icon: "./assets/bsm_file.ico", role: "Viewer" }.
 };
 
 module.exports = config;

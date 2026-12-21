@@ -30,6 +30,7 @@ import { tryit } from "shared/helpers/error.helpers";
 import { AutoUpdate } from "shared/models/config";
 import { IPC_LOG_ERROR_CHANNEL } from "shared/models/ipc/ipc-channel-allow-list";
 import { isAppIpcSender, logDroppedIpc } from "./helpers/ipc-sender.helpers";
+import { isFrameFeatureEnabled } from "shared/frame-features";
 
 const isDebug = process.env.NODE_ENV === "development" || process.env.DEBUG_PROD === "true";
 const staticConfig = StaticConfigurationService.getInstance();
@@ -80,20 +81,33 @@ const createWindow = async (window: AppWindow) => {
     WindowManagerService.getInstance().openWindow(window);
 };
 
+// The content services add OneClick link and .bplist handlers in their constructors, and the
+// song-details cache starts its download in its own, so the Frame build creates only those of the
+// features it has (shared/frame-features.ts).
 const initServicesMustBeInitialized = () => {
-    LocalMapsManagerService.getInstance();
-    LocalPlaylistsManagerService.getInstance();
-    LocalModelsManagerService.getInstance();
+    if (isFrameFeatureEnabled("maps")) {
+        LocalMapsManagerService.getInstance();
+        SongDetailsCacheService.getInstance();
+    }
+    if (isFrameFeatureEnabled("maps", "playlists")) {
+        LocalPlaylistsManagerService.getInstance();
+    }
+    if (isFrameFeatureEnabled("models")) {
+        LocalModelsManagerService.getInstance();
+    }
     LivShortcut.getInstance();
     BSLauncherService.getInstance();
-    SongDetailsCacheService.getInstance();
 }
 
+// OneClick links and .bplist files only start content downloads; without oneClick they are ignored
+// like any other argument.
 const findDeepLinkInArgs = (args: string[]): string => {
+    if (!isFrameFeatureEnabled("oneClick")) { return undefined; }
     return args.find(arg => DeepLinkService.getInstance().isDeepLink(arg));
 }
 
 const findAssociatedFileInArgs = (args: string[]): string => {
+    if (!isFrameFeatureEnabled("oneClick")) { return undefined; }
     return args.find(arg => FileAssociationService.getInstance().isFileAssociated(arg));
 }
 

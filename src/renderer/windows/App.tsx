@@ -24,6 +24,8 @@ import { useService } from "renderer/hooks/use-service.hook";
 import { SetupService } from "renderer/services/setup.service";
 import { StaticConfigurationService } from "renderer/services/static-configuration.service";
 import { BSVersionManagerService } from "renderer/services/bs-version-manager.service";
+import { isFrameFeatureEnabled } from "shared/frame-features";
+import { showSharedContentsPage } from "renderer/pages/shared-contents-page.component";
 
 export default function App() {
 
@@ -63,6 +65,10 @@ export default function App() {
     };
 
     const checkOneClicks = async () => {
+
+        if (!isFrameFeatureEnabled("oneClick")) {
+            return;
+        }
 
         if (config.get("not-remind-oneclick") === true) {
             return;
@@ -123,7 +129,7 @@ export default function App() {
                 <div className="bg-light-main-color-2 dark:bg-main-color-2 relative rounded-tl-lg grow overflow-hidden max-w-full">
                     <Routes>
                         <Route path="/bs-version/:versionNumber" element={<VersionViewer />} />
-                        <Route path="/shared" element={<SharedContentsPage />} />
+                        {showSharedContentsPage() && <Route path="/shared" element={<SharedContentsPage />} />}
                         <Route path="/settings" element={<SettingsPage />} />
                         <Route path="*" element={<AvailableVersionsList />} />
                     </Routes>

@@ -6,7 +6,7 @@ import { IpcReplier } from "shared/models/ipc/ipc-request.interface";
 import { serializeError } from 'serialize-error';
 import log from "electron-log";
 import { IpcChannels, IpcRequestType, IpcResponseType } from "shared/models/ipc/ipc-routes";
-import { isReplyChannelFor } from "shared/models/ipc/ipc-channel-allow-list";
+import { isIpcRoute, isReplyChannelFor } from "shared/models/ipc/ipc-channel-allow-list";
 import { isAppIpcSender, logDroppedIpc } from "../helpers/ipc-sender.helpers";
 
 export class IpcService {
@@ -91,12 +91,16 @@ export class IpcService {
         });
     }
 
+    // Routes of features the Frame build doesn't have (shared/frame-features.ts) get no handler, so
+    // the feature modules in ipcs/ stay as upstream wrote them and still load.
     public on<C extends IpcChannels>(channel: C, listener: IpcListenerFromChannel<C>, ipc = ipcMain): void {
+        if (!isIpcRoute(channel)) { return; }
         ipc.on(channel as string, this.buildProxyListener(channel, listener));
     }
 
     // Not ipc.once: a dropped message must not use up the one call the app's page is owed.
     public once<C extends IpcChannels>(channel: C, listener: IpcListenerFromChannel<C>, ipc = ipcMain): void {
+        if (!isIpcRoute(channel)) { return; }
         const proxy = this.buildProxyListener(channel, listener);
         const onceProxy = (event: IpcMainEvent, req: IpcRequest<IpcRequestType<C>>) => {
             if (proxy(event, req)) { ipc.removeListener(channel as string, onceProxy); }

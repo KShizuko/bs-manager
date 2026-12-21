@@ -7,6 +7,7 @@
 - Shortcuts BSManager creates (desktop and Steam library) now start `BSManager --launch=<id>`. The id refers to the version and launch options saved when the shortcut was created; a launch command isn't part of a shortcut anymore.
 - **Shortcuts created by older versions no longer start the game.** Create them again: select the version, open the gear menu and choose "Create a shortcut". Running the Steam Frame install script again removes the old `bsmanager://` registration.
 - OneClick links (`beatsaver://`, `bsplaylist://`, `modelsaber://`, `web+bsmap://`) now ask for confirmation before anything is downloaded. They only download content and never start the game.
+- The Steam Frame build leaves out maps, playlists, models and OneClick links: their tabs, pages and settings are hidden, BSManager registers no link schemes and no `.bplist` file association, and it no longer downloads the map search cache. Running the Steam Frame install script again removes the OneClick link registrations of older versions.
 
 ## [1.5.2](https://github.com/Zagrios/bs-manager/releases/v1.5.2) (Feb 3, 2025)
 

@@ -33,6 +33,9 @@ import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { Arm64Slide } from "renderer/components/version-viewer/slides/arm64/arm64-slide.component";
 import { BsArm64Service } from "renderer/services/bs-arm64.service";
 import { BsArm64Status, BsArm64Unsupported } from "shared/models/bs-arm64/bs-arm64.model";
+import { isFrameFeatureEnabled } from "shared/frame-features";
+
+type VersionTab = "launch" | "maps" | "models" | "mods" | "arm64";
 
 export function VersionViewer() {
 
@@ -56,6 +59,16 @@ export function VersionViewer() {
     const [arm64Status, setArm64Status] = useState<BsArm64Status>();
     // The native ARM64 tab only exists on ARM64 Linux (e.g. the Steam Frame)
     const showArm64Tab = !!arm64Status && arm64Status.unsupported !== BsArm64Unsupported.NOT_LINUX_ARM64;
+    // Tabs and slides are matched by position, so the indexes come from this list instead of being
+    // fixed: maps and models are left out when the Frame build switches them off (shared/frame-features.ts)
+    const tabs = ([
+        "launch",
+        isFrameFeatureEnabled("maps") && "maps",
+        isFrameFeatureEnabled("models") && "models",
+        "mods",
+        showArm64Tab && "arm64",
+    ] as const).filter((tab): tab is VersionTab => !!tab);
+    const tabIndex = (tab: VersionTab) => tabs.indexOf(tab);
 
     const loadArm64Status = () => {
         if (!state) {
@@ -214,16 +227,20 @@ export function VersionViewer() {
         <>
             <BsmImage className="absolute w-full h-full top-0 left-0 object-cover" image={state.ReleaseImg || DefautVersionImage} errorImage={DefautVersionImage} />
             <div className="relative flex items-center flex-col w-full h-full text-gray-200 backdrop-blur-lg">
-                <TabNavBar className="my-4" tabIndex={currentTabIndex} tabsText={["misc.launch", "misc.maps", "misc.models", "misc.mods", ...(showArm64Tab ? ["misc.arm64"] : [])]} onTabChange={(i: number) => setCurrentTabIndex(i)} />
+                <TabNavBar className="my-4" tabIndex={currentTabIndex} tabsText={tabs.map(tab => `misc.${tab}`)} onTabChange={(i: number) => setCurrentTabIndex(i)} />
                 <div className="w-full min-h-0 grow flex transition-transform duration-300" style={{ transform: `translate(${-(currentTabIndex * 100)}%, 0)` }}>
                     <LaunchSlide version={state} />
-                    <div className="w-full shrink-0 px-3 pb-3 flex flex-col items-center">
-                        <MapsPlaylistsPanel version={state} isActive={currentTabIndex === 1} />
-                    </div>
-                    <div className="w-full shrink-0 px-3 pb-3 flex flex-col items-center">
-                        <ModelsPanel version={state} isActive={currentTabIndex === 2} goToMods={() => setCurrentTabIndex(() => 3)} />
-                    </div>
-                    <ModsSlide ref={modsSlideRef} version={state} isActive={currentTabIndex === 3} onDisclamerDecline={handleModsDisclaimerDecline} />
+                    {tabs.includes("maps") && (
+                        <div className="w-full shrink-0 px-3 pb-3 flex flex-col items-center">
+                            <MapsPlaylistsPanel version={state} isActive={currentTabIndex === tabIndex("maps")} />
+                        </div>
+                    )}
+                    {tabs.includes("models") && (
+                        <div className="w-full shrink-0 px-3 pb-3 flex flex-col items-center">
+                            <ModelsPanel version={state} isActive={currentTabIndex === tabIndex("models")} goToMods={() => setCurrentTabIndex(() => tabIndex("mods"))} />
+                        </div>
+                    )}
+                    <ModsSlide ref={modsSlideRef} version={state} isActive={currentTabIndex === tabIndex("mods")} onDisclamerDecline={handleModsDisclaimerDecline} />
                     {showArm64Tab && <Arm64Slide version={state} status={arm64Status} onStatusChange={loadArm64Status} />}
                 </div>
             </div>

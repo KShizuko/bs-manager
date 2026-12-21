@@ -1,3 +1,6 @@
+// Every module loads, including those of features the Frame build switches off (maps, playlists,
+// models, OneClick): IpcService.on registers no handler for their routes (shared/frame-features.ts),
+// so their files stay as upstream has them and a static import never has to be made conditional.
 import "./os-controls-ipcs";
 import "./bs-installer-ipcs.ts";
 import "./bs-launcher-ipcs";
