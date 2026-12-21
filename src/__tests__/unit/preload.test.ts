@@ -41,7 +41,7 @@ describe("preload IPC bridge", () => {
     });
 
     it("refuses the routes of features the Frame build doesn't have (shared/frame-features.ts)", () => {
-        for (const channel of ["delete-maps", "bsv-search-map", "install-playlist-file", "search-models", "register-maps-deep-link", `delete-maps_responce_${ID}_teardown`]) {
+        for (const channel of ["delete-maps", "bsv-search-map", "install-playlist-file", "search-models", "register-maps-deep-link", "get-available-update", "install-update", `delete-maps_responce_${ID}_teardown`]) {
             expect(() => api.sendMessage(channel, {})).toThrow("allow-list");
         }
         expect(() => api.on(`get-version-models_responce_${ID}`, jest.fn())).toThrow("allow-list");

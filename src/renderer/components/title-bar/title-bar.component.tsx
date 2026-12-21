@@ -16,6 +16,7 @@ import Tippy from "@tippyjs/react";
 import { StaticConfigurationService } from "renderer/services/static-configuration.service";
 import { AutoUpdate } from "shared/models/config";
 import { UpdateInfo } from "electron-updater";
+import { isFrameFeatureEnabled } from "shared/frame-features";
 
 function useVersion() {
     const ipcService = useService(IpcService);
@@ -26,7 +27,8 @@ function useVersion() {
     useEffect(() => {
         Promise.all([
             lastValueFrom(ipcService.sendV2("current-version")),
-            lastValueFrom(ipcService.sendV2("get-available-update"))
+            // Without the updater the preload refuses this route, which would lose the version too
+            isFrameFeatureEnabled("updater") ? lastValueFrom(ipcService.sendV2("get-available-update")) : null
         ]).then(([ currentVersion, latestVersion ]) => {
             setCurrentVersion(currentVersion);
             setLatestVersion(latestVersion);

@@ -11,6 +11,7 @@ const MODELS: readonly FrameFeature[] = ["models"];
 const MAPS_ONE_CLICK: readonly FrameFeature[] = ["maps", "oneClick"];
 const PLAYLISTS_ONE_CLICK: readonly FrameFeature[] = ["maps", "playlists", "oneClick"];
 const MODELS_ONE_CLICK: readonly FrameFeature[] = ["models", "oneClick"];
+const UPDATER: readonly FrameFeature[] = ["updater"];
 
 // The runtime copy of the routes in IpcChannelMapping, for the preload's allow-list and main's
 // registration and reply-channel checks. Types don't exist at runtime, so the list is written out,
@@ -94,10 +95,10 @@ export const IPC_ROUTES: Readonly<Record<IpcChannels, readonly FrameFeature[]>> 
     "is-version-folder-linked": CORE,
     "relink-all-versions-folders": CORE,
     "get-shared-folder": CORE,
-    "download-update": CORE,
-    "check-update": CORE,
-    "get-available-update": CORE,
-    "install-update": CORE,
+    "download-update": UPDATER,
+    "check-update": UPDATER,
+    "get-available-update": UPDATER,
+    "install-update": UPDATER,
     "ms-get-model-by-id": MODELS,
     "search-models": MODELS,
     "new-window": CORE,

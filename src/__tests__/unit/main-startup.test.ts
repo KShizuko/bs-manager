@@ -1,6 +1,7 @@
 // main.ts at startup, for the features the Frame build switches off (shared/frame-features.ts): it
 // must not create their services (their constructors add OneClick and .bplist handlers, and the
-// song-details cache starts its download) or hand OneClick links and .bplist files to anything.
+// song-details cache starts its download), hand OneClick links and .bplist files to anything, or
+// open the updater's window.
 
 const mockApp = {
     requestSingleInstanceLock: jest.fn(() => true),
@@ -27,7 +28,8 @@ const mockWindowsInstance = { openWindow: jest.fn(), openWindowOrFocus: jest.fn(
 const mockWindows = mockService(mockWindowsInstance);
 const mockLauncher = mockService({ openLaunchShortcut: jest.fn() });
 const mockLiv = mockService();
-const mockStaticConfig = mockService({ take: jest.fn(), get: jest.fn(), set: jest.fn() });
+const mockStaticConfigInstance = { take: jest.fn(), get: jest.fn(), set: jest.fn() };
+const mockStaticConfig = mockService(mockStaticConfigInstance);
 
 jest.mock("electron", () => ({ app: mockApp, BrowserWindow: { getAllWindows: () => [] }, ipcMain: { on: jest.fn() } }));
 jest.mock("electron-log", () => mockLog);
@@ -98,5 +100,53 @@ describe("main process startup in the Frame build", () => {
         expect(mockDeepLinkInstance.dispatchLinkOpened).not.toHaveBeenCalled();
         expect(mockFileAssociationInstance.handleFileAssociation).not.toHaveBeenCalled();
         expect(mockWindowsInstance.openWindowOrFocus).not.toHaveBeenCalled();
+    });
+});
+
+// launcher.html checks for, downloads and installs an update as soon as it opens.
+describe("the first window at startup", () => {
+    const originalPlatform = process.platform;
+
+    // As win32: on Linux main.ts never opens launcher.html, whether or not there is an updater.
+    const startWithAutoUpdate = async (autoUpdate: string) => {
+        Object.defineProperty(process, "platform", { value: "win32" });
+        mockStaticConfigInstance.get.mockReturnValue(autoUpdate);
+        jest.isolateModules(() => {
+            require("main/main");
+        });
+        await new Promise<void>(resolve => { setImmediate(() => resolve()); });
+    };
+
+    beforeEach(() => {
+        mockWindowsInstance.openWindow.mockClear();
+        mockStaticConfigInstance.set.mockClear();
+    });
+
+    afterEach(() => {
+        Object.defineProperty(process, "platform", { value: originalPlatform });
+        mockStaticConfigInstance.get.mockReset();
+        jest.dontMock("shared/frame-features");
+    });
+
+    it.each(["always", "once", "never"])("is BSManager itself in the Frame build, with auto-update stored as %j", async autoUpdate => {
+        await startWithAutoUpdate(autoUpdate);
+
+        expect(mockWindowsInstance.openWindow.mock.calls).toEqual([["index.html"]]);
+        expect(mockStaticConfigInstance.set).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, string, string[][]]>([
+        ["always", "launcher.html", []],
+        ["once", "launcher.html", [["auto-update", "never"]]],
+        ["never", "index.html", []],
+    ])("follows auto-update %j if the updater is switched on", async (autoUpdate, page, saved) => {
+        jest.doMock("shared/frame-features", () => ({
+            isFrameFeatureEnabled: (...features: string[]) => features.every(feature => feature === "updater"),
+        }));
+
+        await startWithAutoUpdate(autoUpdate);
+
+        expect(mockWindowsInstance.openWindow.mock.calls).toEqual([[page]]);
+        expect(mockStaticConfigInstance.set.mock.calls).toEqual(saved);
     });
 });

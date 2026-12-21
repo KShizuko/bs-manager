@@ -211,7 +211,7 @@ describe("IpcService dispatch", () => {
 
     it("registers no handler for the routes of features the Frame build doesn't have", () => {
         const disabled = (Object.keys(IPC_ROUTES) as IpcChannels[]).filter(route => !isFrameFeatureEnabled(...IPC_ROUTES[route]));
-        expect(disabled).toEqual(expect.arrayContaining(["delete-maps", "delete-playlist", "search-models", "register-maps-deep-link"]));
+        expect(disabled).toEqual(expect.arrayContaining(["delete-maps", "delete-playlist", "search-models", "register-maps-deep-link", "check-update", "install-update"]));
 
         for (const route of disabled) {
             IpcService.getInstance().on(route, jest.fn(), fakeIpc);

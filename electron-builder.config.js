@@ -92,10 +92,13 @@ const config = {
         buildResources: "assets",
         output: "release/build",
     },
-    publish: {
-        provider: "github",
-        owner: "Zagrios",
-    },
+    // No update feed (app-update.yml) in the packages: the Frame build has no updater
+    // (src/shared/frame-features.ts). It has to be null: without the key electron-builder infers a
+    // GitHub feed from package.json's repository or a token in the environment. With null,
+    // `--publish always` uploads nothing, and the Windows nsis-web target can't be built, because
+    // that installer downloads the app from the feed. It used to be
+    // { provider: "github", owner: "Zagrios" }.
+    publish: null,
     // No .bplist file association: opening a playlist file installs it, and the Frame build has no
     // playlists or OneClick (src/shared/frame-features.ts). It used to be
     // { ext: "bplist", description: "Beat Saber Playlist (BSManager)", icon: "./assets/bsm_file.ico", role: "Viewer" }.

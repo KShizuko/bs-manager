@@ -17,14 +17,14 @@ is never upstreamed.
 - `src/main/services/bs-arm64.service.ts`: the ARM64 tab (installs the bundled bs-arm64 release into
   an instance); `src/shared/models/bs-arm64/bs-arm64-release.json` pins that release
 - `src/shared/frame-features.ts`: the central list of features the Frame build switches off (maps,
-  playlists, models, OneClick links); only their entry points read it, their code stays as upstream's
+  playlists, models, OneClick links, the in-app updater); only their entry points read it, their
+  code stays as upstream's
 
 ## Trust model (don't weaken)
 
 The inherited code doesn't meet all of this yet. Open audit findings include:
 - OneClick links (`bsplaylist://` fetches any URL once confirmed): dormant while switched off in
   `src/shared/frame-features.ts`; fix before re-enabling;
-- the updater, which points at Zagrios' releases;
 - the map search cache (`song_details_cache_v1.gz`), fetched from Zagrios' beat-saber-scraped-maps
   master: dormant while switched off in `src/shared/frame-features.ts`; fix before re-enabling;
 - the `allowBuilds` entries, which have no stated reasons yet.

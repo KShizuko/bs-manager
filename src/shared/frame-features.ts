@@ -7,19 +7,21 @@
 //   refuses the routes of a disabled feature, and main's IpcService doesn't register them.
 // - main/main.ts: the services of a disabled feature aren't created at startup (their constructors
 //   add the OneClick and .bplist handlers, and the song-details cache starts its download), and
-//   OneClick links and .bplist files on the command line are ignored without oneClick.
+//   OneClick links and .bplist files on the command line are ignored without oneClick. Without
+//   updater the first window is always index.html, never launcher.html, which updates on opening.
 // - renderer: the version viewer's tabs, the shared contents page and its nav bar item
-//   (windows/App.tsx, nav-bar.component.tsx, pages/), and the OneClick section of the settings and
-//   its startup reminder.
+//   (windows/App.tsx, nav-bar.component.tsx, pages/), the OneClick section of the settings and
+//   its startup reminder, the title bar's update check (title-bar.component.tsx) and the
+//   auto-update switch in the settings.
 // Not derived from this file, so they stay as they are or change by hand:
 // - electron-builder.config.js: the link schemes (`protocols`) and the .bplist `fileAssociations`
-//   go back with oneClick; the song_details_cache_v1.proto extraResource stays packaged and is only
-//   used with maps.
-// - electron.vite.config.mts: the oneclick-download-*.html pages are still built; only oneClick
-//   opens them.
+//   go back with oneClick; the update feed (`publish`) goes back with updater; the
+//   song_details_cache_v1.proto extraResource stays packaged and is only used with maps.
+// - electron.vite.config.mts: the oneclick-download-*.html and launcher.html pages are still built;
+//   only oneClick and updater open them.
 // - scripts/install-steam-frame.sh: registers no schemes and removes old OneClick registrations.
 
-export type FrameFeature = "maps" | "playlists" | "models" | "oneClick";
+export type FrameFeature = "maps" | "playlists" | "models" | "oneClick" | "updater";
 
 export const FRAME_FEATURES: Readonly<Record<FrameFeature, boolean>> = {
     // The map browser and manager: BeatSaver search and download, the installed maps list, delete,
@@ -46,6 +48,16 @@ export const FRAME_FEATURES: Readonly<Record<FrameFeature, boolean>> = {
     // schemes back to electron-builder.config.js and scripts/install-steam-frame.sh.
     // (BSManager's own --launch=<id> shortcuts aren't OneClick links and stay.)
     oneClick: false,
+    // The in-app updater (electron-updater): the check at startup and in the title bar, and the
+    // download and install. It takes whatever a GitHub repository's latest release holds and, on
+    // Linux, checks it only against a hash from that same release, so whoever can publish there can
+    // run code here.
+    // New versions are installed by hand from a checked, attested release instead. There is no
+    // check-only mode either: BSManager never asks a server for a newer version of itself.
+    // Before turning it on: a release workflow with build-provenance attestations in this fork, an
+    // updater that verifies them before installing, and `publish` in electron-builder.config.js
+    // naming this fork's releases.
+    updater: false,
 };
 
 /** Whether this build has all of the given features (true for none: core functionality). */

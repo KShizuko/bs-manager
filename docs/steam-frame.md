@@ -1,5 +1,10 @@
 # How to install BSManager on the Steam Frame
 
+> [!WARNING]
+> This hardened fork has no release yet. The install command on this page still installs
+> [DaVarga's build](https://github.com/DaVarga/bs-manager), and running it again replaces a build of
+> this fork with that one. The instructions for this fork come with its first release.
+
 This fork runs on the Steam Frame (ARM64 SteamOS). Installing it takes one command:
 
 ```sh
@@ -162,6 +167,8 @@ shared folders. It leaves out:
 - **OneClick links:** BeatSaver's and ModelSaber's OneClick buttons (`beatsaver://`, `bsplaylist://`,
   `modelsaber://`, `web+bsmap://`) don't open BSManager. Running the install command again removes
   the registration an older version made.
+- **Updates from within the app:** BSManager doesn't look for new versions, tell you about them or
+  install them. See [Update or remove](#update-or-remove).
 
 ## Shortcuts from older versions
 
@@ -172,10 +179,11 @@ also removes the old `bsmanager://` link registration.
 
 ## Update or remove
 
-- **Update:** run the install command again. BSManager marks itself as **outdated** in its title bar
-  when a new version is out, but it can't update itself yet. The list of Beat Saber versions comes
-  with BSManager: a game version newer than that list is neither offered for download nor
-  recognised (not even Steam's own copy after a Steam update) until you update BSManager.
+- **Update:** by hand, from a release of this fork that you have checked (its build-provenance
+  attestation shows that it was built from this source). There is no such release yet. The list of
+  Beat Saber versions comes with BSManager: a game version newer than that list is neither offered
+  for download nor recognised (not even Steam's own copy after a Steam update) until you update
+  BSManager.
 - **Versions folder:** keep every Beat Saber version inside BSManager's versions folder. BSManager
   ignores a version folder that is a symlink pointing outside it.
 - **Remove:**

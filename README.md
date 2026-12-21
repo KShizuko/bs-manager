@@ -3,7 +3,7 @@
 > [!NOTE]
 > **Steam Frame fork.** This fork runs on ARM64 SteamOS and adds an **ARM64 tab** that installs a
 > native ARM64 build of Beat Saber ([bs-arm64](https://github.com/KShizuko/bs-arm64)).
-> It leaves out maps, playlists, models and OneClick (see [docs/steam-frame.md](docs/steam-frame.md#not-included-in-this-build)).
+> It leaves out maps, playlists, models, OneClick and in-app updates (see [docs/steam-frame.md](docs/steam-frame.md#not-included-in-this-build)).
 > **[How to install on the Steam Frame](docs/steam-frame.md)**
 >
 > Unofficial; the original project is [Zagrios/bs-manager](https://github.com/Zagrios/bs-manager).

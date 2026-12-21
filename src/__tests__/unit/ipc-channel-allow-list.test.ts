@@ -90,8 +90,8 @@ describe("IPC routes of features the Frame build doesn't have", () => {
     const disabled = routes.filter(route => !isFrameFeatureEnabled(...IPC_ROUTES[route]));
     const kept = routes.filter(route => isFrameFeatureEnabled(...IPC_ROUTES[route]));
 
-    it("switches off maps, playlists, models and OneClick links", () => {
-        expect(FRAME_FEATURES).toEqual({ maps: false, playlists: false, models: false, oneClick: false });
+    it("switches off maps, playlists, models, OneClick links and the updater", () => {
+        expect(FRAME_FEATURES).toEqual({ maps: false, playlists: false, models: false, oneClick: false, updater: false });
     });
 
     it("classifies every route by features the central list knows", () => {
@@ -105,15 +105,16 @@ describe("IPC routes of features the Frame build doesn't have", () => {
         expect(IPC_ROUTES["install-playlist-file"]).toEqual(["maps", "playlists"]);
         expect(IPC_ROUTES["search-models"]).toEqual(["models"]);
         expect(IPC_ROUTES["register-playlists-deep-link"]).toEqual(["maps", "playlists", "oneClick"]);
+        expect(IPC_ROUTES["check-update"]).toEqual(["updater"]);
     });
 
-    it("leaves out exactly the maps, playlists, models and OneClick routes", () => {
+    it("leaves out exactly the maps, playlists, models, OneClick and updater routes", () => {
         expect([...disabled].sort()).toEqual([
             "bs-maps.download-map", "bs-maps.import-maps", "bsv-get-map-details-by-id", "bsv-get-map-details-from-hashs",
-            "bsv-get-playlist-details-by-id", "bsv-search-map", "bsv-search-playlist", "delete-maps", "delete-models",
-            "delete-playlist", "download-model", "download-playlist", "export-maps", "export-models", "export-playlists",
-            "get-maps-info-from-cache", "get-version-models", "get-version-playlists-details", "import-playlists",
-            "install-playlist-file", "is-map-deep-links-enabled", "is-models-deep-links-enabled",
+            "bsv-get-playlist-details-by-id", "bsv-search-map", "bsv-search-playlist", "check-update", "delete-maps",
+            "delete-models", "delete-playlist", "download-model", "download-playlist", "download-update", "export-maps",
+            "export-models", "export-playlists", "get-available-update", "get-maps-info-from-cache", "get-version-models",
+            "get-version-playlists-details", "import-playlists", "install-playlist-file", "install-update", "is-map-deep-links-enabled", "is-models-deep-links-enabled",
             "is-playlists-deep-links-enabled", "last-downloaded-map", "load-version-maps", "ms-get-model-by-id",
             "one-click-install-map", "one-click-install-model", "one-click-install-playlist", "register-maps-deep-link",
             "register-models-deep-link", "register-playlists-deep-link", "search-models", "unregister-maps-deep-link",
@@ -137,7 +138,7 @@ describe("IPC routes of features the Frame build doesn't have", () => {
         expect(kept).toEqual(expect.arrayContaining([
             "bs-steam-download", "bs-version.installed-versions", "bs-mods.install-mods", "bs-arm64.install",
             "bs-launch.launch", "create-launch-shortcut", "get-linked-folders", "link-version-folder-action",
-            "static-configuration.set", "choose-folder",
+            "static-configuration.set", "choose-folder", "current-version", "restart-app",
         ]));
         expect(kept).toHaveLength(routes.length - disabled.length);
         for (const route of kept) {

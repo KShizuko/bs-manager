@@ -178,7 +178,8 @@ if (!gotTheLock) {
             });
         } else if (associatedFile) {
             FileAssociationService.getInstance().handleFileAssociation(associatedFile);
-        } else if (process.platform === "linux") {
+        } else if (process.platform === "linux" || !isFrameFeatureEnabled("updater")) {
+            // Without the updater a stored "auto-update" setting is neither followed nor changed
             createWindow("index.html");
         } else {
             const configService =  StaticConfigurationService.getInstance();

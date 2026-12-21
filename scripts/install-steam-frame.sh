@@ -5,7 +5,7 @@
 #   curl -fsSL .../install.sh | bash -s -- --uninstall
 #
 # Puts the ARM64 AppImage at ~/Applications/BSManager.AppImage (a stable name, so
-# BSManager's auto-updater keeps replacing the same file) and adds a menu entry with
+# installing a newer version replaces the same file) and adds a menu entry with
 # icon. It registers no link schemes, and removes the bsmanager:// and OneClick
 # (beatsaver://, bsplaylist://, modelsaber://, web+bsmap://) registrations of older versions.
 #

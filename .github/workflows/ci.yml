@@ -150,13 +150,18 @@ jobs:
           # toolsets.appimage 1.0.3: the static type2 runtime, because the Frame has no FUSE 2 (its
           # hash is built into electron-builder). electronDist: package the Electron that
           # `install-electron` already checked against the lockfile's checksums, instead of a second
-          # download. publish.owner: the updater looks at this fork's releases, not Zagrios'.
+          # download.
           pnpm exec electron-builder --config electron-builder.config.js --publish never \
             --linux AppImage --arm64 -c.toolsets.appimage=1.0.3 \
-            -c.electronDist=node_modules/electron/dist "-c.publish.owner=$GITHUB_REPOSITORY_OWNER"
+            -c.electronDist=node_modules/electron/dist
           # The app refuses files that don't match these pins; a build without them must not pass.
           jq -er '.artifacts | to_entries[] | "\(.value)  \(.key)"' src/shared/models/bs-arm64/bs-arm64-release.json |
             (cd release/build/linux-arm64-unpacked/resources/assets/bs-arm64 && sha256sum --strict -c -)
+          # This build has no updater, so the package must not name a release feed: electron-builder
+          # infers one when `publish: null` is lost from its config.
+          [ -d release/build/linux-arm64-unpacked/resources ]
+          [ ! -e release/build/linux-arm64-unpacked/resources/app-update.yml ] ||
+            { echo "::error::the package contains an update feed (app-update.yml)"; exit 1; }
           # Only regular files are uploaded (a symlink could point at runner files).
           bad=$(find release/build -maxdepth 1 -name '*.AppImage' ! -type f)
           [ -z "$bad" ] || { echo "::error::not regular files: $bad"; exit 1; }

@@ -770,7 +770,7 @@ function AdvancedSettings() {
 
     const advancedItems: Item[] = [];
 
-    if (window.electron.platform === "win32") {
+    if (window.electron.platform === "win32" && isFrameFeatureEnabled("updater")) {
         advancedItems.push({
             checked: autoUpdate === AutoUpdate.ALWAYS,
             text: t.text("pages.settings.advanced.auto-update.title"),
