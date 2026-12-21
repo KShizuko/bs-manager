@@ -78,12 +78,12 @@ export class LocalMapsManagerService {
         }
 
         this.deepLink.addLinkOpenedListener(this.DEEP_LINKS.BeatSaver, link => {
-            log.info("DEEP-LINK RECEIVED FROM", this.DEEP_LINKS.BeatSaver, link);
+            log.info("DEEP-LINK RECEIVED FROM", this.DEEP_LINKS.BeatSaver); // The link itself comes from whoever opened it
             handleOneClick(new URL(link).host);
         });
 
         this.deepLink.addLinkOpenedListener(this.DEEP_LINKS.ScoreSaber, link => {
-            log.info("DEEP-LINK RECEIVED FROM", this.DEEP_LINKS.ScoreSaber, link);
+            log.info("DEEP-LINK RECEIVED FROM", this.DEEP_LINKS.ScoreSaber); // The link itself comes from whoever opened it
             handleOneClick(new URL(link).host, true);
         });
     }

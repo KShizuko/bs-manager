@@ -34,7 +34,7 @@ function buildService(activeRuntime: VrRuntime = VrRuntime.NOT_SET) {
         if (channel === "vr-runtime.get-active") {
             return of(activeRuntime);
         }
-        if (channel === "bs-launch.launch") {
+        if (channel === "bs-launch.launch" || channel === "bs-launch.shortcut") {
             return of({ type: "BS_LAUNCHED" });
         }
         if (channel === "is-oculus-sideloaded-apps-enabled") {
@@ -82,6 +82,16 @@ describe("renderer BSLauncherService OpenXR checks", () => {
             "bs-launch.launch",
         ]);
         expect(openModal).toHaveBeenCalledTimes(1);
+    });
+
+    it("starts shortcut launches through main without sending launch options", async () => {
+        const { service, sendV2 } = buildService();
+        const launchOptions = buildLaunchOptions([LaunchMods.FPFC]);
+        launchOptions.command = "LD_PRELOAD=/tmp/evil.so %command%";
+
+        await lastValueFrom(service.doShortcutLaunch(launchOptions));
+
+        expect(sendV2.mock.calls).toEqual([["bs-launch.shortcut"]]);
     });
 
     it("checks the runtime with launch-specific environment overrides", async () => {

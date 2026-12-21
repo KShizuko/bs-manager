@@ -20,7 +20,7 @@ is never upstreamed.
 
 The inherited code doesn't meet all of this yet. Open audit findings include:
 - the ARM64 tab fetching `releases/latest`;
-- `bsmanager://` launch links;
+- OneClick links (`bsplaylist://` fetches any URL once confirmed), and the launch IPC still accepting a command;
 - the raw IPC preload, and shell spawning;
 - the updater, which points at Zagrios' releases;
 - the map search cache (`song_details_cache_v1.gz`), fetched from Zagrios' beat-saber-scraped-maps master;

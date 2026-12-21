@@ -1,6 +1,6 @@
 import path from "path";
 import { app } from "electron";
-import { buildLinuxDesktopEntry, buildSteamShortcutData } from "main/helpers/launch-shortcut.helpers";
+import { buildLinuxDesktopEntry, buildSteamShortcutData, buildWindowsShortcutLink } from "main/helpers/launch-shortcut.helpers";
 
 jest.mock("electron", () => ({
     app: {
@@ -16,7 +16,7 @@ describe("BSManager shortcut targets", () => {
     const originalEnv = process.env;
     const originalPlatform = process.platform;
     const originalDefaultApp = Object.getOwnPropertyDescriptor(process, "defaultApp");
-    const launchLink = "bsmanager://launch/?version=1.45.2&versionName=My+version&command=gamescope+%25command%25&desktopMode=true";
+    const launchArgument = "--launch=0123456789abcdef0123456789abcdef";
 
     beforeEach(() => {
         jest.clearAllMocks();
@@ -41,16 +41,16 @@ describe("BSManager shortcut targets", () => {
         }
     });
 
-    it.each(["linux", "win32"])("starts BSManager with the complete launch link from Steam on %s", platform => {
+    it.each(["linux", "win32"])("starts BSManager with the launch shortcut argument from Steam on %s", platform => {
         Object.defineProperty(process, "platform", { value: platform });
 
-        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchLink)).toEqual({
+        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchArgument)).toEqual({
             AppName: "Beat Saber",
             Exe: "/opt/BS Manager/bsmanager",
             StartDir: path.dirname("/opt/BS Manager/bsmanager"),
             icon: "/icon.png",
             OpenVR: "\x01",
-            LaunchOptions: `"${launchLink}"`,
+            LaunchOptions: `"${launchArgument}"`,
         });
     });
 
@@ -64,8 +64,8 @@ describe("BSManager shortcut targets", () => {
         Object.defineProperty(process, "defaultApp", { value: true });
         (app.getAppPath as jest.Mock).mockReturnValue(entryPoint);
 
-        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchLink).LaunchOptions)
-            .toBe(`${quotedEntryPoint} "${launchLink}"`);
+        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchArgument).LaunchOptions)
+            .toBe(`${quotedEntryPoint} "${launchArgument}"`);
     });
 
     it("preserves long Windows arguments with backslash runs", () => {
@@ -74,16 +74,28 @@ describe("BSManager shortcut targets", () => {
         const entryPoint = `C:${"\\".repeat(50_000)}app`;
         (app.getAppPath as jest.Mock).mockReturnValue(entryPoint);
 
-        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchLink).LaunchOptions)
-            .toBe(`"${entryPoint}" "${launchLink}"`);
+        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchArgument).LaunchOptions)
+            .toBe(`"${entryPoint}" "${launchArgument}"`);
     });
 
-    it("quotes native desktop commands and preserves percent-encoded launch options", () => {
-        const desktopEntry = buildLinuxDesktopEntry("Beat Saber", "/icon.png", launchLink);
-
-        expect(desktopEntry).toContain(
-            'Exec="/opt/BS Manager/bsmanager" "bsmanager://launch/?version=1.45.2&versionName=My+version&command=gamescope+%%25command%%25&desktopMode=true"'
+    it("quotes native desktop commands and escapes percent signs in arguments", () => {
+        expect(buildLinuxDesktopEntry("Beat Saber", "/icon.png", launchArgument)).toContain(
+            'Exec="/opt/BS Manager/bsmanager" "--launch=0123456789abcdef0123456789abcdef"'
         );
+        expect(buildLinuxDesktopEntry("Beat Saber", "/icon.png", "100%")).toContain(
+            'Exec="/opt/BS Manager/bsmanager" "100%%"'
+        );
+    });
+
+    it("points Windows desktop shortcuts at the BSManager executable with the launch argument", () => {
+        Object.defineProperty(process, "platform", { value: "win32" });
+        (app.getPath as jest.Mock).mockReturnValue(String.raw`C:\Program Files\BSManager\BSManager.exe`);
+
+        expect(buildWindowsShortcutLink(launchArgument)).toEqual({
+            target: String.raw`C:\Program Files\BSManager\BSManager.exe`,
+            args: `"${launchArgument}"`,
+            cwd: path.dirname(String.raw`C:\Program Files\BSManager\BSManager.exe`),
+        });
     });
 
     it("uses the host Flatpak launcher and app ID for Steam and desktop shortcuts", () => {
@@ -91,13 +103,13 @@ describe("BSManager shortcut targets", () => {
         process.env.FLATPAK_ID = "io.bsmanager.bsmanager";
         (app.getPath as jest.Mock).mockReturnValue("/app/bin/bsmanager");
 
-        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchLink)).toEqual(expect.objectContaining({
+        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchArgument)).toEqual(expect.objectContaining({
             Exe: "/usr/bin/flatpak",
             StartDir: "/",
-            LaunchOptions: `"run" "io.bsmanager.bsmanager" "${launchLink}"`,
+            LaunchOptions: `"run" "io.bsmanager.bsmanager" "${launchArgument}"`,
         }));
-        expect(buildLinuxDesktopEntry("Beat Saber", "/icon.png", launchLink)).toContain(
-            'Exec="/usr/bin/flatpak" "run" "io.bsmanager.bsmanager" "bsmanager://launch/?version=1.45.2&versionName=My+version&command=gamescope+%%25command%%25&desktopMode=true"'
+        expect(buildLinuxDesktopEntry("Beat Saber", "/icon.png", launchArgument)).toContain(
+            'Exec="/usr/bin/flatpak" "run" "io.bsmanager.bsmanager" "--launch=0123456789abcdef0123456789abcdef"'
         );
     });
 
@@ -106,45 +118,45 @@ describe("BSManager shortcut targets", () => {
         process.env.FLATPAK_ID = "io.bsmanager.bsmanager.Devel";
         process.env.FLATPAK_BINARY = "/custom/bin/flatpak";
 
-        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchLink)).toEqual(expect.objectContaining({
+        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchArgument)).toEqual(expect.objectContaining({
             Exe: "/custom/bin/flatpak",
-            LaunchOptions: `"run" "io.bsmanager.bsmanager.Devel" "${launchLink}"`,
+            LaunchOptions: `"run" "io.bsmanager.bsmanager.Devel" "${launchArgument}"`,
         }));
     });
 
     it("uses the packaged app ID when Flatpak does not expose it", () => {
         process.env.container = "flatpak";
 
-        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchLink).LaunchOptions)
-            .toBe(`"run" "io.bsmanager.bsmanager" "${launchLink}"`);
+        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchArgument).LaunchOptions)
+            .toBe(`"run" "io.bsmanager.bsmanager" "${launchArgument}"`);
     });
 
     it("stores the persistent AppImage path instead of its temporary mount", () => {
         process.env.APPIMAGE = "/home/user/Applications/BS Manager.AppImage";
         (app.getPath as jest.Mock).mockReturnValue("/tmp/.mount_bsmanager/bsmanager");
 
-        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchLink)).toEqual(expect.objectContaining({
+        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchArgument)).toEqual(expect.objectContaining({
             Exe: process.env.APPIMAGE,
             StartDir: path.dirname(process.env.APPIMAGE),
-            LaunchOptions: `"${launchLink}"`,
+            LaunchOptions: `"${launchArgument}"`,
         }));
-        expect(buildLinuxDesktopEntry("Beat Saber", "/icon.png", launchLink)).toContain(
-            'Exec="/home/user/Applications/BS Manager.AppImage" "bsmanager://launch/'
+        expect(buildLinuxDesktopEntry("Beat Saber", "/icon.png", launchArgument)).toContain(
+            'Exec="/home/user/Applications/BS Manager.AppImage" "--launch=0123456789abcdef0123456789abcdef"'
         );
     });
 
     it("includes the application entry point when running from Electron in development", () => {
         Object.defineProperty(process, "defaultApp", { value: true });
 
-        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchLink).LaunchOptions)
-            .toBe(`"/home/user/BS Manager/release/app" "${launchLink}"`);
-        expect(buildLinuxDesktopEntry("Beat Saber", "/icon.png", launchLink)).toContain(
-            'Exec="/opt/BS Manager/bsmanager" "/home/user/BS Manager/release/app" "bsmanager://launch/'
+        expect(buildSteamShortcutData("Beat Saber", "/icon.png", launchArgument).LaunchOptions)
+            .toBe(`"/home/user/BS Manager/release/app" "${launchArgument}"`);
+        expect(buildLinuxDesktopEntry("Beat Saber", "/icon.png", launchArgument)).toContain(
+            'Exec="/opt/BS Manager/bsmanager" "/home/user/BS Manager/release/app" "--launch=0123456789abcdef0123456789abcdef"'
         );
     });
 
     it("escapes newlines in desktop metadata", () => {
-        const desktopEntry = buildLinuxDesktopEntry("Beat Saber\nOther", "/icon.png", launchLink);
+        const desktopEntry = buildLinuxDesktopEntry("Beat Saber\nOther", "/icon.png", launchArgument);
 
         expect(desktopEntry).toContain("Name=Beat Saber\\nOther\n");
         expect(desktopEntry).not.toContain("\nOther\n");
@@ -153,8 +165,8 @@ describe("BSManager shortcut targets", () => {
     it("lets desktop launchers resolve executable paths containing a percent sign", () => {
         (app.getPath as jest.Mock).mockReturnValue("/home/user/100%/bsmanager");
 
-        expect(buildLinuxDesktopEntry("Beat Saber", "/icon.png", launchLink)).toContain(
-            'Exec="/usr/bin/env" "/home/user/100%%/bsmanager" "bsmanager://launch/'
+        expect(buildLinuxDesktopEntry("Beat Saber", "/icon.png", launchArgument)).toContain(
+            'Exec="/usr/bin/env" "/home/user/100%%/bsmanager" "--launch=0123456789abcdef0123456789abcdef"'
         );
     });
 });

@@ -152,6 +152,15 @@ export class BSLauncherService {
             .pipe(switchMap(shouldLaunch => shouldLaunch ? this.sendLaunch(launchOptions) : EMPTY)));
     }
 
+    /**
+     * Starts the launch main resolved for this shortcut window. `launchOptions` is only used for
+     * the runtime check and the running state; main doesn't take them back.
+     */
+    public doShortcutLaunch(launchOptions: LaunchOption): Observable<BSLaunchEventData>{
+        return this.withLaunchState(launchOptions, () => from(this.confirmVrRuntime(launchOptions))
+            .pipe(switchMap(shouldLaunch => shouldLaunch ? this.ipcService.sendV2("bs-launch.shortcut") : EMPTY)));
+    }
+
     public launch(launchOptions: LaunchOption): Observable<BSLaunchEventData> {
         return this.withLaunchState(launchOptions, () => from(this.confirmVrRuntime(launchOptions)).pipe(
             switchMap(shouldLaunch => {

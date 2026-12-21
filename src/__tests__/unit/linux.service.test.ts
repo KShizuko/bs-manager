@@ -129,12 +129,12 @@ describe("LinuxService", () => {
         (service as any).staticConfig.has.mockReturnValue(false);
 
         await expect(service.createDesktopShortcut(
-            "/shortcut.desktop", "Beat Saber", "/icon.png", "bsmanager://launch/?version=1.45.2&desktopMode=true"
+            "/shortcut.desktop", "Beat Saber", "/icon.png", "--launch=0123456789abcdef0123456789abcdef"
         )).resolves.toBe(true);
 
         expect(fs.writeFile).toHaveBeenCalledWith(
             "/shortcut.desktop",
-            expect.stringContaining('Exec="/opt/BS Manager/bsmanager" "bsmanager://launch/?version=1.45.2&desktopMode=true"')
+            expect.stringContaining('Exec="/opt/BS Manager/bsmanager" "--launch=0123456789abcdef0123456789abcdef"')
         );
     });
 
@@ -142,7 +142,7 @@ describe("LinuxService", () => {
         (fs.writeFile as jest.Mock).mockRejectedValueOnce(new Error("read-only desktop"));
 
         await expect(buildService().createDesktopShortcut(
-            "/shortcut.desktop", "Beat Saber", "/icon.png", "bsmanager://launch/?version=1.45.2"
+            "/shortcut.desktop", "Beat Saber", "/icon.png", "--launch=0123456789abcdef0123456789abcdef"
         )).resolves.toBe(false);
     });
 

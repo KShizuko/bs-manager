@@ -22,17 +22,9 @@
 
 ### On Taskbar
 
-1. Open Notepad and drag & drop the version shortcut you need.
-2. Grab the version link (e.g., `bsmanager://launch/?version=1.34.2&versionIno=19140298416807704`) - More info [here](#how-to-create-a-shortcut-on-steam).
-3. Open a new Notepad window and type the following:
+The desktop shortcut starts BSManager itself (`BSManager.exe --launch=<id>`), so you can pin it directly: right-click the shortcut and choose __`Pin to taskbar`__ (on Windows 11 under __`Show more options`__).
 
-```bat
-@echo off
-start <version link>
-```
-
-4. Save the file with a `.bat` extension.
-5. Create a shortcut to this `.bat` file. Edit the shortcut path to: `cmd.exe /C <shortcut path>`.
+Shortcuts don't contain the version or launch options themselves. The id refers to the settings BSManager saved when you created the shortcut, so a shortcut only works with the BSManager installation that created it. Shortcuts created by older versions of BSManager (with a `bsmanager://` link) no longer work; create them again.
 
 ## How to create a shortcut on Linux
 
@@ -40,7 +32,9 @@ Follow the [desktop shortcut steps above](#on-desktop). BSManager creates a `.de
 
 Linux desktop and Steam shortcuts open BSManager with the selected version and launch options, just like on Windows. The game uses BSManager's current Proton configuration when launched, so changing the Proton folder does not require recreating these shortcuts.
 
-Recreate older Linux shortcuts once to use this behavior. Existing shortcuts that launch Proton directly keep their original command.
+Shortcuts keep the launch options you tick, but not an advanced launch command: that one only applies when you launch from BSManager.
+
+Shortcuts created by older versions of BSManager pass a `bsmanager://` link and no longer start the game; create them again. Existing shortcuts that launch Proton directly keep their original command.
 
 ## How to create a shortcut on Steam
 

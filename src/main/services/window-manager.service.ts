@@ -94,7 +94,11 @@ export class WindowManagerService {
         return promise.then(() => window);
     }
 
-    public openWindow(url: AppWindow, options?: BrowserWindowConstructorOptions): Promise<BrowserWindow> {
+    /**
+     * `onCreated` runs before the page loads, so state for the new window can be bound to it
+     * before its renderer asks for it.
+     */
+    public openWindow(url: AppWindow, options?: BrowserWindowConstructorOptions, onCreated?: (window: BrowserWindow) => void): Promise<BrowserWindow> {
         if(isValidUrl(url)){
             return Promise.reject(new Error("Remote URLs must be opened with openRemoteWindow"));
         }
@@ -110,6 +114,7 @@ export class WindowManagerService {
                 preload: this.PRELOAD_PATH,
             },
         });
+        onCreated?.(window);
         return this.handleNewWindow(resolveHtmlPath(url), window, navigationUrl => navigationUrl.startsWith(resolveHtmlPath("")));
     }
 

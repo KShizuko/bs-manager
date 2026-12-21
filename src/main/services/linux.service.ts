@@ -218,10 +218,10 @@ export class LinuxService {
         shortcutPath: string,
         name: string,
         icon: string,
-        launchLink: string
+        launchArgument: string
     ): Promise<boolean> {
         try {
-            const desktopEntry = buildLinuxDesktopEntry(name, icon, launchLink);
+            const desktopEntry = buildLinuxDesktopEntry(name, icon, launchArgument);
 
             await fs.writeFile(shortcutPath, desktopEntry);
             log.info("Created shorcut at ", `"${shortcutPath}/${name}"`);

@@ -6,7 +6,7 @@
  * electron-vite bundles this file as the Electron main-process entry point.
  */
 import path from "path";
-import { app, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain } from "electron";
 import log from "electron-log";
 import "./ipcs";
 import { WindowManagerService } from "./services/window-manager.service";
@@ -17,6 +17,7 @@ import { LocalPlaylistsManagerService } from "./services/additional-content/loca
 import { LocalModelsManagerService } from "./services/additional-content/local-models-manager.service";
 import { APP_NAME } from "./constants";
 import { BSLauncherService } from "./services/bs-launcher/bs-launcher.service";
+import { LaunchShortcutRequest, findLaunchShortcutRequest, isLegacyBsmLink } from "./services/bs-launcher/launch-shortcuts";
 import { IpcRequest } from "shared/models/ipc";
 import { LivShortcut } from "./services/liv/liv-shortcut.service";
 import { FileAssociationService } from "./services/file-association.service";
@@ -91,6 +92,14 @@ const findAssociatedFileInArgs = (args: string[]): string => {
     return args.find(arg => FileAssociationService.getInstance().isFileAssociated(arg));
 }
 
+const findLaunchShortcutInArgs = (args: string[]): LaunchShortcutRequest => {
+    if (args.some(isLegacyBsmLink)) {
+        // The link itself isn't logged: it may come from a web page.
+        log.warn("Ignored a bsmanager:// link: shortcuts from older versions of BSManager must be created again");
+    }
+    return findLaunchShortcutRequest(args);
+}
+
 const gotTheLock = app.requestSingleInstanceLock();
 
 const init = () => {
@@ -101,13 +110,19 @@ if (!gotTheLock) {
     app.quit();
 } else {
     app.on("second-instance", (_, argv) => {
+        const launchShortcut = findLaunchShortcutInArgs(argv);
         const deepLink = findDeepLinkInArgs(argv);
         const associatedFile = findAssociatedFileInArgs(argv);
 
-        if (deepLink) {
-            DeepLinkService.getInstance().dispatchLinkOpened(deepLink);
+        if (launchShortcut.requested) {
+            BSLauncherService.getInstance().openLaunchShortcut(launchShortcut.id).catch(log.error);
+        } else if (deepLink) {
+            DeepLinkService.getInstance().dispatchLinkOpened(deepLink).catch(log.error);
         } else if (associatedFile) {
             FileAssociationService.getInstance().handleFileAssociation(associatedFile);
+        } else if (argv.some(isLegacyBsmLink)) {
+            // Likely an old shortcut: show BSManager so that it can be created again
+            WindowManagerService.getInstance().openWindowOrFocus("index.html").catch(log.error);
         }
 
     });
@@ -122,11 +137,26 @@ if (!gotTheLock) {
         app.setAppUserModelId(APP_NAME);
         init();
 
+        const launchShortcut = findLaunchShortcutInArgs(process.argv);
         const deepLink = findDeepLinkInArgs(process.argv);
         const associatedFile = findAssociatedFileInArgs(process.argv);
 
-        if (deepLink) {
-            DeepLinkService.getInstance().dispatchLinkOpened(deepLink);
+        if (launchShortcut.requested) {
+            BSLauncherService.getInstance().openLaunchShortcut(launchShortcut.id).catch((e): boolean => {
+                log.error(e);
+                return false;
+            }).then(opened => {
+                // Opens BSManager itself so that the shortcut can be created again
+                if (!opened) { createWindow("index.html"); }
+            });
+        } else if (deepLink) {
+            DeepLinkService.getInstance().dispatchLinkOpened(deepLink).catch((e): boolean => {
+                log.error(e);
+                return false;
+            }).then(opened => {
+                // A declined link must not leave BSManager running without a window
+                if (!opened && BrowserWindow.getAllWindows().length === 0) { app.quit(); }
+            });
         } else if (associatedFile) {
             FileAssociationService.getInstance().handleFileAssociation(associatedFile);
         } else if (process.platform === "linux") {

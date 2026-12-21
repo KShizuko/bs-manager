@@ -7,7 +7,8 @@ curl -fsSL https://github.com/DaVarga/bs-manager/releases/latest/download/instal
 ```
 
 It installs BSManager to `~/Applications/BSManager.AppImage`, adds it to the app menu (a `.desktop`
-entry with icon), and lets BeatSaver's **OneClick** buttons open it.
+entry with icon), and lets BeatSaver's **OneClick** buttons open it. BSManager asks before it
+downloads anything from such a link. Links never start the game.
 
 There are two ways to run the command. On the Frame itself you type with the on-screen keyboard.
 From a PC over SSH you can use a real keyboard, or just paste.
@@ -114,6 +115,17 @@ mild; for stronger foveation add `FDM_DEBUG=enable,hi %command%` as launch comma
 **x64 versions** start without foveated rendering. To turn it on, add
 `FDM_DEBUG=enable VK_INSTANCE_LAYERS=VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection %command%` as launch
 command in the version's **Launch** tab. Don't set it on a native ARM64 version.
+
+A launch command only applies when you start the version from BSManager. Shortcuts that BSManager
+creates (gear menu → **Create a shortcut**, also as a Steam library entry) keep only the launch
+options you tick, not a launch command.
+
+## Shortcuts from older versions
+
+Shortcuts created by an older BSManager (they pass a `bsmanager://launch` link) no longer start the
+game. Delete the old shortcut or Steam library entry and create it again: select the version, open
+the gear menu at the top right and choose **Create a shortcut**. Running the install command again
+also removes the old `bsmanager://` link registration.
 
 ## Update or remove
 

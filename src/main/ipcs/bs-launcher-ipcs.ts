@@ -13,6 +13,17 @@ ipc.on('bs-launch.launch', (args, reply) => {
     reply(bsLauncher.launch(args));
 });
 
+ipc.on("shortcut-launch-options", (_, reply, sender) => {
+    const bsLauncher = BSLauncherService.getInstance();
+    reply(bsLauncher.getShortcutLaunchOptions(sender.id));
+});
+
+// Takes no arguments: the launch is the one main resolved for this shortcut window.
+ipc.on("bs-launch.shortcut", (_, reply, sender) => {
+    const bsLauncher = BSLauncherService.getInstance();
+    reply(bsLauncher.launchPendingShortcut(sender.id));
+});
+
 ipc.on("bs-launch.need-start-as-admin", (_, reply) => {
     const steam = SteamService.getInstance();
     reply(from(isElevated().then(elevated => {

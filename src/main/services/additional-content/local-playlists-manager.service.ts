@@ -67,7 +67,7 @@ export class LocalPlaylistsManagerService {
 
 
         this.deepLink.addLinkOpenedListener(this.DEEP_LINKS.BeatSaver, link => {
-            log.info("DEEP-LINK RECEIVED FROM", this.DEEP_LINKS.BeatSaver, link);
+            log.info("DEEP-LINK RECEIVED FROM", this.DEEP_LINKS.BeatSaver); // The link itself comes from whoever opened it
             const url = new URL(link);
             const bplistUrl = url.host === "playlist" ? url.pathname.replace("/", "") + url.search : "";
             this.windows.openWindow(`oneclick-download-playlist.html?playlistUrl=${encodeURIComponent(bplistUrl)}`);

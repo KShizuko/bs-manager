@@ -1,16 +1,19 @@
 import { BSLauncherService } from "main/services/bs-launcher/bs-launcher.service";
 import { LaunchMods } from "shared/models/bs-launch/launch-option.interface";
 import { LaunchOption } from "shared/models/bs-launch";
-import { Subject, of } from "rxjs";
-import { app, shell } from "electron";
+import { BSVersion } from "shared/bs-version.interface";
+import { Subject, lastValueFrom, of } from "rxjs";
+import { app, dialog, shell } from "electron";
 
 jest.mock("electron", () => ({
     app: { getPath: (name: string) => name === "exe" ? "/opt/BSManager/bsmanager" : "/Desktop" },
+    dialog: { showMessageBox: jest.fn().mockResolvedValue({ response: 0 }) },
     shell: { writeShortcutLink: jest.fn() },
 }));
 
 jest.mock("electron-log", () => ({
     info: jest.fn(),
+    warn: jest.fn(),
     error: jest.fn(),
 }));
 jest.mock("color", () => jest.fn(() => ({ hex: jest.fn(() => "#000000") })));
@@ -27,9 +30,6 @@ jest.mock("fs-extra", () => ({
 
 jest.mock("main/services/bs-local-version.service", () => ({
     BSLocalVersionService: { getInstance: jest.fn(() => ({})) },
-}));
-jest.mock("main/services/bsm-protocol.service", () => ({
-    BsmProtocolService: { getInstance: jest.fn(() => ({ on: jest.fn() })) },
 }));
 jest.mock("main/services/window-manager.service", () => ({
     WindowManagerService: { getInstance: jest.fn(() => ({})) },
@@ -59,96 +59,51 @@ jest.mock("main/services/vr-runtime.service", () => ({
     VrRuntimeService: { getInstance: jest.fn(() => ({ getActiveRuntime: jest.fn().mockResolvedValue("UNKNOWN") })) },
 }));
 
-describe("BSLauncherService shortcut links", () => {
-    function buildService(): BSLauncherService {
+describe("BSLauncherService launch shortcuts", () => {
+    const SHORTCUT_ID = "0123456789abcdef0123456789abcdef";
+    const LAUNCH_ARGUMENT = `--launch=${SHORTCUT_ID}`;
+    const originalPlatform = process.platform;
+
+    const steamVersion: BSVersion = { BSVersion: "1.40.8", steam: true, path: "/steam/Beat Saber" };
+    const managedVersion: BSVersion = { BSVersion: "1.45.2", name: "My version", ino: 42, path: "/versions/My version" };
+
+    const launchOptions: LaunchOption = {
+        version: { BSVersion: "1.45.2", name: "My version", color: "#000000", ino: 42 },
+        command: "LD_PRELOAD=/tmp/evil.so gamescope %command%",
+        launchMods: [LaunchMods.FPFC, LaunchMods.PROTON_LOGS, LaunchMods.SKIP_STEAM],
+    };
+
+    function buildService() {
         const service = Object.create(BSLauncherService.prototype) as BSLauncherService;
-
-        (service as any).bsmProtocolService = {
-            buildLink: (path: string, params: Record<string, string>) => {
-                const url = new URL(`bsm://${path}`);
-                Object.entries(params).forEach(([key, value]) => {
-                    url.searchParams.set(key, value);
-                });
-                return url;
+        // Windows get webContents ids 7, 8, ... in creation order
+        const createdWindows: { webContents: { id: number; once: jest.Mock } }[] = [];
+        const mocks = {
+            shortcuts: { add: jest.fn().mockResolvedValue(SHORTCUT_ID), get: jest.fn().mockResolvedValue(null) },
+            localVersionService: { getInstalledVersions: jest.fn().mockResolvedValue([steamVersion, managedVersion]) },
+            windows: {
+                openWindow: jest.fn((_url: string, _options: unknown, onCreated?: (window: unknown) => void) => {
+                    const window = { webContents: { id: 7 + createdWindows.length, once: jest.fn() } };
+                    createdWindows.push(window);
+                    onCreated?.(window);
+                    return Promise.resolve(window);
+                }),
             },
+            remoteVersion: { getVersionDetails: jest.fn().mockResolvedValue({ BSVersion: "1.45.2", ReleaseImg: "release.jpg" }) },
+            shortcutLaunches: new Map(),
         };
-
-        return service;
+        Object.assign(service as any, mocks);
+        return { service, createdWindows, ...mocks };
     }
 
-    it("preserves supported launch mods through bsm shortcut links", () => {
-        const service = buildService();
-        const launchMods = [
-            LaunchMods.OCULUS,
-            LaunchMods.FPFC,
-            LaunchMods.DEBUG,
-            LaunchMods.EDITOR,
-            LaunchMods.PROTON_LOGS,
-            LaunchMods.PARALLEL_VIEWS,
-        ];
-        const launchOptions: LaunchOption = {
-            version: {
-                BSVersion: "1.29.1",
-                name: "shortcut-test",
-                steam: true,
-                oculus: false,
-                ino: 42,
-            },
-            command: "--custom-launch-arg",
-            launchMods,
-        };
-
-        const shortcutLink = service.createLaunchLink(launchOptions);
-        expect(shortcutLink).toContain("mapEditor=true");
-        expect(shortcutLink).toContain("parallelViews=true");
-
-        const roundTrippedOptions = service.shortcutLinkToLaunchOptions(shortcutLink);
-
-        expect(roundTrippedOptions.launchMods).toEqual(launchMods);
-        expect(roundTrippedOptions.command).toBe(launchOptions.command);
-        expect(roundTrippedOptions.version).toEqual(expect.objectContaining({
-            BSVersion: launchOptions.version.BSVersion,
-            name: launchOptions.version.name,
-            steam: true,
-            oculus: false,
-            ino: launchOptions.version.ino,
-        }));
-    });
-
-    it("parses legacy skipSteam shortcut links", () => {
-        const launchOptions = buildService().shortcutLinkToLaunchOptions(
-            "bsm://launch?version=1.29.1&versionSteam=true&skipSteam=true"
-        );
-
-        expect(launchOptions.launchMods).toContain("skip_steam");
-    });
-
-    it("only emits skipSteam when preserving an existing shortcut", () => {
-        const service = buildService();
-        const launchOptions: LaunchOption = {
-            version: { BSVersion: "1.29.1", steam: true },
-            launchMods: [LaunchMods.SKIP_STEAM],
-        };
-
-        expect(service.createLaunchLink(launchOptions)).not.toContain("skipSteam");
-        expect(service.createLaunchLink(launchOptions, { preserveLegacyOptions: true })).toContain("skipSteam=true");
+    afterEach(() => {
+        Object.defineProperty(process, "platform", { value: originalPlatform });
+        jest.clearAllMocks();
     });
 
     describe("shortcut creation", () => {
-        const originalPlatform = process.platform;
-        const launchOptions: LaunchOption = {
-            version: { BSVersion: "1.45.2", name: "My version", color: "#000000", steam: true },
-            command: 'CUSTOM="two words" gamescope %command% --debug',
-            launchMods: [LaunchMods.FPFC, LaunchMods.PROTON_LOGS, LaunchMods.PARALLEL_VIEWS],
-        };
-
-        afterEach(() => {
-            Object.defineProperty(process, "platform", { value: originalPlatform });
-        });
-
-        it.each(["linux", "win32"])("creates a Steam shortcut through BSManager on %s", async platform => {
+        it.each(["linux", "win32"])("creates a Steam shortcut that passes only a launch id on %s", async platform => {
             Object.defineProperty(process, "platform", { value: platform });
-            const service = buildService();
+            const { service, shortcuts } = buildService();
             const steam = {
                 getActiveUser: jest.fn().mockResolvedValue(42),
                 createShortcut: jest.fn().mockResolvedValue(undefined),
@@ -157,21 +112,21 @@ describe("BSLauncherService shortcut links", () => {
 
             await expect(service.createLaunchShortcut(launchOptions, true)).resolves.toBe(true);
 
+            // The command and the legacy skip_steam option are not saved
+            expect(shortcuts.add).toHaveBeenCalledWith({
+                version: { BSVersion: "1.45.2", name: "My version", ino: 42 },
+                launchMods: [LaunchMods.FPFC, LaunchMods.PROTON_LOGS],
+            });
             expect(steam.createShortcut).toHaveBeenCalledWith(expect.objectContaining({
                 AppName: "Beat Saber 1.45.2 My version",
                 Exe: app.getPath("exe"),
-                LaunchOptions: `"${service.createLaunchLink(launchOptions)}"`,
+                LaunchOptions: `"${LAUNCH_ARGUMENT}"`,
             }), 42);
-            const link = steam.createShortcut.mock.calls[0][0].LaunchOptions.slice(1, -1);
-            expect(service.shortcutLinkToLaunchOptions(link)).toEqual(expect.objectContaining({
-                command: launchOptions.command,
-                launchMods: launchOptions.launchMods,
-            }));
         });
 
-        it("passes the same launch link to the Linux desktop shortcut", async () => {
+        it("passes the launch id to the Linux desktop shortcut", async () => {
             Object.defineProperty(process, "platform", { value: "linux" });
-            const service = buildService();
+            const { service } = buildService();
             const linux = { createDesktopShortcut: jest.fn().mockResolvedValue(true) };
             Object.assign(service, { linux });
 
@@ -181,25 +136,37 @@ describe("BSLauncherService shortcut links", () => {
                 expect.stringContaining("Beat Saber 1.45.2 My version.desktop"),
                 "Beat Saber 1.45.2 My version",
                 expect.any(String),
-                service.createLaunchLink(launchOptions)
+                LAUNCH_ARGUMENT
             );
         });
 
-        it("keeps the Windows desktop shortcut pointed at the launch link", async () => {
+        it("points the Windows desktop shortcut at BSManager with the launch id", async () => {
             Object.defineProperty(process, "platform", { value: "win32" });
             (shell.writeShortcutLink as jest.Mock).mockReturnValueOnce(true);
-            const service = buildService();
+            const { service } = buildService();
 
             await expect(service.createLaunchShortcut(launchOptions)).resolves.toBe(true);
 
             expect(shell.writeShortcutLink).toHaveBeenCalledWith(
                 expect.stringContaining("Beat Saber 1.45.2 My version.lnk"),
-                expect.objectContaining({ target: service.createLaunchLink(launchOptions) })
+                expect.objectContaining({ target: app.getPath("exe"), args: `"${LAUNCH_ARGUMENT}"` })
             );
         });
 
+        it("refuses a version that is not installed", async () => {
+            const { service, shortcuts, localVersionService } = buildService();
+            localVersionService.getInstalledVersions.mockResolvedValue([steamVersion]);
+            const steam = { getActiveUser: jest.fn(), createShortcut: jest.fn() };
+            Object.assign(service, { steam });
+
+            await expect(service.createLaunchShortcut(launchOptions, true)).resolves.toBe(false);
+
+            expect(shortcuts.add).not.toHaveBeenCalled();
+            expect(steam.createShortcut).not.toHaveBeenCalled();
+        });
+
         it("reports a failure to write the Steam shortcut", async () => {
-            const service = buildService();
+            const { service } = buildService();
             Object.assign(service, {
                 steam: {
                     getActiveUser: jest.fn().mockResolvedValue(42),
@@ -208,6 +175,84 @@ describe("BSLauncherService shortcut links", () => {
             });
 
             await expect(service.createLaunchShortcut(launchOptions, true)).resolves.toBe(false);
+        });
+    });
+
+    describe("launch from a shortcut id", () => {
+        const otherVersion: BSVersion = { BSVersion: "1.39.1", name: "Other", ino: 43, path: "/versions/Other" };
+
+        it("opens the launch window with the installed version and saved launch mods only", async () => {
+            const { service, shortcuts, windows } = buildService();
+            shortcuts.get.mockResolvedValue({ version: { BSVersion: "1.45.2", name: "My version", ino: 42 }, launchMods: [LaunchMods.FPFC] });
+
+            await expect(service.openLaunchShortcut(SHORTCUT_ID)).resolves.toBe(true);
+
+            expect(shortcuts.get).toHaveBeenCalledWith(SHORTCUT_ID);
+            expect(windows.openWindow).toHaveBeenCalledWith("shortcut-launch.html", undefined, expect.any(Function));
+            const shown: LaunchOption = await lastValueFrom(service.getShortcutLaunchOptions(7));
+            expect(shown).toEqual({
+                version: expect.objectContaining({ BSVersion: "1.45.2", name: "My version", path: "/versions/My version", ReleaseImg: "release.jpg" }),
+                launchMods: [LaunchMods.FPFC],
+            });
+            expect(shown).not.toHaveProperty("command");
+        });
+
+        it("gives each of two concurrent shortcut windows its own launch, once", async () => {
+            const { service, shortcuts, localVersionService } = buildService();
+            localVersionService.getInstalledVersions.mockResolvedValue([managedVersion, otherVersion]);
+            shortcuts.get
+                .mockResolvedValueOnce({ version: { BSVersion: "1.45.2", name: "My version" }, launchMods: [LaunchMods.FPFC] })
+                .mockResolvedValueOnce({ version: { BSVersion: "1.39.1", name: "Other" }, launchMods: [] });
+            const launch = jest.spyOn(service, "launch").mockReturnValue(of({ type: "BS_LAUNCHED" } as any));
+
+            await Promise.all([service.openLaunchShortcut(SHORTCUT_ID), service.openLaunchShortcut("ffffffffffffffffffffffffffffffff")]);
+
+            await expect(lastValueFrom(service.getShortcutLaunchOptions(8))).resolves.toEqual(expect.objectContaining({ version: expect.objectContaining({ path: "/versions/Other" }) }));
+            await lastValueFrom(service.launchPendingShortcut(8));
+            await lastValueFrom(service.launchPendingShortcut(7));
+            await expect(lastValueFrom(service.launchPendingShortcut(7))).rejects.toThrow("No shortcut launch is pending");
+            await expect(lastValueFrom(service.launchPendingShortcut(9))).rejects.toThrow("No shortcut launch is pending");
+            await expect(lastValueFrom(service.getShortcutLaunchOptions(9))).rejects.toThrow("No shortcut launch belongs to this window");
+
+            expect(launch.mock.calls.map(([option]) => [option.version.path, option.launchMods])).toEqual([
+                ["/versions/Other", []],
+                ["/versions/My version", [LaunchMods.FPFC]],
+            ]);
+        });
+
+        it("forgets the launch when its window is destroyed", async () => {
+            const { service, shortcuts, createdWindows } = buildService();
+            shortcuts.get.mockResolvedValue({ version: { BSVersion: "1.45.2", name: "My version" }, launchMods: [] });
+            await service.openLaunchShortcut(SHORTCUT_ID);
+
+            const [event, onDestroyed] = createdWindows[0].webContents.once.mock.calls[0];
+            expect(event).toBe("destroyed");
+            onDestroyed();
+
+            await expect(lastValueFrom(service.getShortcutLaunchOptions(7))).rejects.toThrow();
+            await expect(lastValueFrom(service.launchPendingShortcut(7))).rejects.toThrow("No shortcut launch is pending");
+        });
+
+        it.each([
+            ["an unknown id", SHORTCUT_ID],
+            ["a malformed id", undefined],
+        ])("shows an error and launches nothing for %s", async (_, id) => {
+            const { service, windows } = buildService();
+
+            await expect(service.openLaunchShortcut(id)).resolves.toBe(false);
+
+            expect(dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+            expect(windows.openWindow).not.toHaveBeenCalled();
+        });
+
+        it("shows an error when the saved version is no longer installed", async () => {
+            const { service, shortcuts, windows } = buildService();
+            shortcuts.get.mockResolvedValue({ version: { BSVersion: "1.29.1", name: "Removed" }, launchMods: [] });
+
+            await expect(service.openLaunchShortcut(SHORTCUT_ID)).resolves.toBe(false);
+
+            expect(dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+            expect(windows.openWindow).not.toHaveBeenCalled();
         });
     });
 });

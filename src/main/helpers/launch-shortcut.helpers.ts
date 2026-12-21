@@ -3,11 +3,11 @@ import path from "node:path";
 import { IS_FLATPAK } from "main/constants";
 import { SteamShortcutData } from "shared/models/steam/shortcut.model";
 
-function getBSManagerCommand(launchLink: string) {
+function getBSManagerCommand(launchArgument: string) {
     if (process.platform === "linux" && IS_FLATPAK) {
         return {
             executable: process.env.FLATPAK_BINARY || "/usr/bin/flatpak",
-            args: ["run", process.env.FLATPAK_ID || "io.bsmanager.bsmanager", launchLink],
+            args: ["run", process.env.FLATPAK_ID || "io.bsmanager.bsmanager", launchArgument],
             workingDirectory: "/",
         };
     }
@@ -15,8 +15,8 @@ function getBSManagerCommand(launchLink: string) {
     const appImage = process.platform === "linux" ? process.env.APPIMAGE : undefined;
     const executable = appImage || app.getPath("exe");
     const args = process.defaultApp && !appImage
-        ? [app.getAppPath(), launchLink]
-        : [launchLink];
+        ? [app.getAppPath(), launchArgument]
+        : [launchArgument];
 
     return { executable, args, workingDirectory: path.dirname(executable) };
 }
@@ -46,8 +46,8 @@ function quoteDesktopArgument(argument: string): string {
     return `"${escaped}"`;
 }
 
-export function buildSteamShortcutData(name: string, icon: string, launchLink: string): SteamShortcutData {
-    const command = getBSManagerCommand(launchLink);
+export function buildSteamShortcutData(name: string, icon: string, launchArgument: string): SteamShortcutData {
+    const command = getBSManagerCommand(launchArgument);
     return {
         AppName: name,
         Exe: command.executable,
@@ -58,8 +58,17 @@ export function buildSteamShortcutData(name: string, icon: string, launchLink: s
     };
 }
 
-export function buildLinuxDesktopEntry(name: string, icon: string, launchLink: string): string {
-    const command = getBSManagerCommand(launchLink);
+export function buildWindowsShortcutLink(launchArgument: string): { target: string; args: string; cwd: string } {
+    const command = getBSManagerCommand(launchArgument);
+    return {
+        target: command.executable,
+        args: command.args.map(quoteSteamArgument).join(" "),
+        cwd: command.workingDirectory,
+    };
+}
+
+export function buildLinuxDesktopEntry(name: string, icon: string, launchArgument: string): string {
+    const command = getBSManagerCommand(launchArgument);
     // GIO looks up the executable before expanding %% escapes. Pass such paths
     // as an argument to env so they are expanded before the executable is opened.
     const executable = command.executable.includes("%")

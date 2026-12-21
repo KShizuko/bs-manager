@@ -2,6 +2,12 @@
 [PR Merged since the last release](https://github.com/Zagrios/bs-manager/pulls?q=is%3Apr+is%3Amerged+merged%3A%3E2025-02-03)\
 [PR Merged since the last alpha](https://github.com/Zagrios/bs-manager/pulls?q=is%3Apr+is%3Amerged+merged%3A%3E2025-02-03)
 
+### Security (Steam Frame fork)
+- BSManager no longer registers or handles `bsmanager://` links, so a web page can't choose a launch command or environment through BSManager.
+- Shortcuts BSManager creates (desktop and Steam library) now start `BSManager --launch=<id>`. The id refers to the version and launch options saved when the shortcut was created; a launch command isn't part of a shortcut anymore.
+- **Shortcuts created by older versions no longer start the game.** Create them again: select the version, open the gear menu and choose "Create a shortcut". Running the Steam Frame install script again removes the old `bsmanager://` registration.
+- OneClick links (`beatsaver://`, `bsplaylist://`, `modelsaber://`, `web+bsmap://`) now ask for confirmation before anything is downloaded. They only download content and never start the game.
+
 ## [1.5.2](https://github.com/Zagrios/bs-manager/releases/v1.5.2) (Feb 3, 2025)
 
 ### Fixes

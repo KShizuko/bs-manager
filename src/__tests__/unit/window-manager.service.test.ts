@@ -42,6 +42,15 @@ describe("WindowManagerService", () => {
         }));
     });
 
+    it("hands the new window to onCreated before its page loads", async () => {
+        const onCreated = jest.fn(() => expect(mockWindow.loadURL).not.toHaveBeenCalled());
+
+        await windowManager.openWindow("shortcut-launch.html", undefined, onCreated);
+
+        expect(onCreated).toHaveBeenCalledWith(mockWindow);
+        expect(mockWindow.loadURL).toHaveBeenCalled();
+    });
+
     it("keeps the privileged preload for internal application windows", async () => {
         await windowManager.openWindow("index.html");
 

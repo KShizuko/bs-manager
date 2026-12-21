@@ -47,7 +47,7 @@ export class LocalModelsManagerService {
         this.modelSaber = ModelSaberService.getInstance();
 
         this.deepLink.addLinkOpenedListener(this.DEEP_LINKS.ModelSaber, link => {
-            log.info("DEEP-LINK RECEIVED FROM", this.DEEP_LINKS.ModelSaber, link);
+            log.info("DEEP-LINK RECEIVED FROM", this.DEEP_LINKS.ModelSaber); // The link itself comes from whoever opened it
 
             const url = new URL(link);
             const id = url.pathname.replace("/", "").split("/").at(0);

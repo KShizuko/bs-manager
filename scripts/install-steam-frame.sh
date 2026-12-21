@@ -6,12 +6,12 @@
 #
 # Puts the ARM64 AppImage at ~/Applications/BSManager.AppImage (a stable name, so
 # BSManager's auto-updater keeps replacing the same file), adds a menu entry with
-# icon, and registers BSManager for the bsmanager://, beatsaver://, bsplaylist://,
-# modelsaber:// and web+bsmap:// links that BeatSaver's "OneClick" buttons use.
+# icon, and registers BSManager for the beatsaver://, bsplaylist://, modelsaber:// and
+# web+bsmap:// links of BeatSaver's "OneClick" buttons (bsmanager:// is unregistered).
 #
 # Options:
-#   --uninstall       remove the AppImage, menu entry and icon (BSManager's data in
-#                     ~/.local/share/BSManager and ~/.config/bs-manager stays)
+#   --uninstall       remove the AppImage, menu entry, icon and bsmanager:// registration
+#                     (data in ~/.local/share/BSManager and ~/.config/bs-manager stays)
 #   --appimage FILE   install a local AppImage instead of downloading the latest release
 #
 # Environment: BSM_REPO (default DaVarga/bs-manager).
@@ -23,13 +23,29 @@ APPIMAGE=$APP_DIR/BSManager.AppImage
 DESKTOP_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/applications
 ICON_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps
 DESKTOP_FILE=$DESKTOP_DIR/bs-manager.desktop
-SCHEMES=(bsmanager beatsaver bsplaylist modelsaber web+bsmap)
+SCHEMES=(beatsaver bsplaylist modelsaber web+bsmap)
 
 log() { echo "==> $*"; }
 die() { echo "error: $*" >&2; exit 1; }
 
+# Older versions (this script and BSManager itself) made BSManager the bsmanager:// handler, which
+# let any web page start a launch. Remove only an entry that names BSManager alone.
+unregister_bsmanager_scheme() {
+    local list
+    for list in "${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list" "$DESKTOP_DIR/mimeapps.list"; do
+        if [ -f "$list" ] && grep -q '^x-scheme-handler/bsmanager=bs-manager\(\.desktop\)\?;\?$' "$list"; then
+            if sed -i --follow-symlinks '/^x-scheme-handler\/bsmanager=bs-manager\(\.desktop\)\?;\?$/d' "$list"; then
+                log "unregistered bsmanager:// links in $list"
+            else
+                log "could not edit $list"
+            fi
+        fi
+    done
+}
+
 uninstall() {
     rm -f "$APPIMAGE" "$DESKTOP_FILE" "$ICON_DIR/bs-manager.png"
+    unregister_bsmanager_scheme
     command -v update-desktop-database >/dev/null && update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
     log "BSManager removed (your data in ~/.local/share/BSManager is kept)"
 }
@@ -78,6 +94,7 @@ install_appimage() { # <AppImage>
     grep -q '^Exec="' "$DESKTOP_FILE" || die "unexpected menu entry in the AppImage"
 
     command -v update-desktop-database >/dev/null && update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
+    unregister_bsmanager_scheme
     if command -v xdg-mime >/dev/null; then
         for scheme in "${SCHEMES[@]}"; do
             xdg-mime default bs-manager.desktop "x-scheme-handler/$scheme"

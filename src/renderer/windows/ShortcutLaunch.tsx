@@ -46,7 +46,7 @@ export default function ShortcutLaunch() {
     useOnUpdate(() => {
         if(!launchOptions) { return; }
 
-        const sub = bsLauncher.doLaunch(launchOptions).subscribe({
+        const sub = bsLauncher.doShortcutLaunch(launchOptions).subscribe({
             next: event => {
                 setStatus(event.type);
             },

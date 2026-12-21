@@ -46,10 +46,11 @@ const config = {
             "./build/icons/png",
             "./assets/scripts/bs-downloader"
         ],
+        // No bsmanager://: any web page could open it, and it used to start launches. Shortcuts
+        // start BSManager with --launch=<id> instead.
         protocols: {
             name: "BSManager",
             schemes: [
-                "bsmanager",
                 "beatsaver",
                 "bsplaylist",
                 "modelsaber",

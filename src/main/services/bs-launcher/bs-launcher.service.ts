@@ -3,15 +3,12 @@ import { LaunchOption, BSLaunchEventData } from "../../../shared/models/bs-launc
 import { IMAGE_CACHE_PATH } from "../../constants";
 import { BSLocalVersionService } from "../bs-local-version.service";
 import log from "electron-log";
-import { Observable, Subject, defer, finalize, of } from "rxjs";
-import { BsmProtocolService } from "../bsm-protocol.service";
-import { app, shell} from "electron";
+import { Observable, Subject, defer, finalize, of, throwError } from "rxjs";
+import { app, dialog, shell} from "electron";
 import Color from "color";
 import { ensureDir, writeFile } from "fs-extra";
 import toIco from "png-to-ico";
-import { objectFromEntries } from "../../../shared/helpers/object.helpers";
 import { WindowManagerService } from "../window-manager.service";
-import { IpcService } from "../ipc.service";
 import { BSVersionLibService } from "../bs-version-lib.service";
 import { execOnOs, parseEnvString } from "../../helpers/env.helpers";
 import { Resvg } from "@resvg/resvg-js";
@@ -20,27 +17,33 @@ import { SteamLauncherService } from "./steam-launcher.service";
 import { OculusLauncherService } from "./oculus-launcher.service";
 import { BSVersion } from "shared/bs-version.interface";
 import { BsStore } from "../../../shared/models/bs-store.enum";
-import { LaunchMod, LaunchMods } from "shared/models/bs-launch/launch-option.interface";
 import { StaticConfigurationService } from "../static-configuration.service";
 import { SteamService } from "../steam.service";
 import { tryit } from "shared/helpers/error.helpers";
 import { LinuxService } from "../linux.service";
 import { VrRuntimeService } from "../vr-runtime.service";
-import { buildSteamShortcutData } from "main/helpers/launch-shortcut.helpers";
+import { buildSteamShortcutData, buildWindowsShortcutLink } from "main/helpers/launch-shortcut.helpers";
+import {
+    LaunchShortcutStore,
+    launchShortcutArgument,
+    launchShortcutRecordFrom,
+    resolveLaunchShortcut,
+} from "./launch-shortcuts";
 
 export class BSLauncherService {
     private static instance: BSLauncherService;
 
     private readonly localVersionService: BSLocalVersionService;
-    private readonly bsmProtocolService: BsmProtocolService;
     private readonly windows: WindowManagerService;
-    private readonly ipc: IpcService;
     private readonly remoteVersion: BSVersionLibService;
     private readonly steamLauncher: SteamLauncherService;
     private readonly steam: SteamService;
     private readonly oculusLauncher: OculusLauncherService;
     private readonly staticConfig: StaticConfigurationService;
     private readonly linux: LinuxService;
+    private readonly shortcuts: LaunchShortcutStore;
+    // Launches resolved from a shortcut id, keyed by the webContents id of the window opened for them
+    private readonly shortcutLaunches = new Map<number, { launchOption: LaunchOption; launched: boolean }>();
     private launchInProgress = false;
 
     public static getInstance(): BSLauncherService {
@@ -52,20 +55,14 @@ export class BSLauncherService {
 
     private constructor() {
         this.localVersionService = BSLocalVersionService.getInstance();
-        this.bsmProtocolService = BsmProtocolService.getInstance();
         this.windows = WindowManagerService.getInstance();
-        this.ipc = IpcService.getInstance();
         this.remoteVersion = BSVersionLibService.getInstance();
         this.steamLauncher = SteamLauncherService.getInstance();
         this.oculusLauncher = OculusLauncherService.getInstance();
         this.staticConfig = StaticConfigurationService.getInstance();
         this.steam = SteamService.getInstance();
         this.linux = LinuxService.getInstance();
-
-        this.bsmProtocolService.on("launch", link => {
-            log.info("Launch from bsm protocol", link.toString());
-            this.openShortcutLaunchWindow(this.shortcutLinkToShortcutParams(link)).catch(log.error);
-        });
+        this.shortcuts = new LaunchShortcutStore(path.join(app.getPath("userData"), "launch-shortcuts.json"));
     }
 
     private getStoreLauncherFromVersion(version: BSVersion): StoreLauncherInterface {
@@ -110,59 +107,6 @@ export class BSLauncherService {
         });
     }
 
-    public shortcutLinkToShortcutParams(shortcutLink: string|URL): ShortcutParams{
-        if(typeof shortcutLink === "string"){
-            shortcutLink = new URL(shortcutLink);
-        }
-
-        const params = objectFromEntries(shortcutLink.searchParams.entries()) as ShortcutParams;
-
-        return params;
-    }
-
-    public shortcutLinkToLaunchOptions(shortcutLink: string|URL): LaunchOption{
-        return this.shortcutParamsToLaunchOption(this.shortcutLinkToShortcutParams(shortcutLink));
-    }
-
-    private shortcutParamsToLaunchOption(params: ShortcutParams): LaunchOption{
-
-        const launchMods = SHORTCUT_LAUNCH_MOD_PARAMS
-            .filter(([param]) => params[param] === "true")
-            .map(([, launchMod]) => launchMod);
-
-        const res: LaunchOption = {
-            version: {
-                BSVersion: params.version,
-                name: params.versionName,
-                steam: params.versionSteam === "true",
-                oculus: params.versionOculus === "true",
-                ino: +params.versionIno
-            },
-            command: params.command,
-            launchMods,
-        };
-
-        return res;
-    }
-
-    private launchOptionToShortcutParams(launchOptions: LaunchOption, preserveLegacyOptions: boolean): ShortcutParams{
-        const res: ShortcutParams = { version: launchOptions.version.BSVersion };
-
-        if(launchOptions.version.name){ res.versionName = launchOptions.version.name; }
-        if(launchOptions.version.steam){ res.versionSteam = `${launchOptions.version.steam}`; }
-        if(launchOptions.version.oculus){ res.versionOculus = `${launchOptions.version.oculus}`; }
-        if(launchOptions.version.ino){ res.versionIno = `${launchOptions.version.ino}`; }
-
-        if(launchOptions.command){ res.command = launchOptions.command; }
-
-        for(const [param, launchMod] of SHORTCUT_LAUNCH_MOD_PARAMS){
-            if(launchMod === LaunchMods.SKIP_STEAM && !preserveLegacyOptions){ continue; }
-            if(launchOptions.launchMods?.includes(launchMod)){ res[param] = "true"; }
-        }
-
-        return res;
-    }
-
     private createShortcutPngBuffer(color: ReturnType<typeof Color>): Buffer{
 
         const svg = `
@@ -199,22 +143,42 @@ export class BSLauncherService {
         return this.writeShortcutIcon(color, "ico", await toIco([this.createShortcutPngBuffer(color)]));
     }
 
-    public createLaunchLink(launchOptions: LaunchOption, options: CreateLaunchLinkOptions = {}): string{
-        const shortcutParams = this.launchOptionToShortcutParams(launchOptions, options.preserveLegacyOptions ?? false);
-        return this.bsmProtocolService.buildLink("launch", shortcutParams).toString();
+    /**
+     * Saves the launch settings of a shortcut and returns the `--launch=<id>` argument that starts
+     * them. `launchOptions.version` must be an installed version found by main.
+     */
+    public async saveLaunchShortcut(launchOptions: LaunchOption): Promise<string>{
+        const record = launchShortcutRecordFrom(launchOptions);
+        if(!record){ throw new Error("Unsupported launch shortcut options"); }
+        return launchShortcutArgument(await this.shortcuts.add(record));
+    }
+
+    // The renderer names the version; main looks it up among the versions it finds on disk.
+    private async resolveInstalledLaunchOptions(launchOptions: LaunchOption): Promise<LaunchOption>{
+        const requested = launchShortcutRecordFrom(launchOptions);
+        const resolved = requested && resolveLaunchShortcut(requested, await this.localVersionService.getInstalledVersions());
+        if(!resolved){ throw new Error("The Beat Saber version of the shortcut is not installed"); }
+        return resolved;
     }
 
     public async createLaunchShortcut(launchOptions: LaunchOption, steamShortcut?: boolean): Promise<boolean>{
-        const shortcutUrl =  this.createLaunchLink(launchOptions);
+        const shortcut = await (async () => {
+            const installed = await this.resolveInstalledLaunchOptions(launchOptions);
+            return { version: installed.version, launchArgument: await this.saveLaunchShortcut(installed) };
+        })().catch((e): null => {
+            log.error("Unable to save the launch shortcut", e);
+            return null;
+        });
+        if(!shortcut){ return false; }
 
-        const shortcutName = ["Beat Saber", launchOptions.version.BSVersion, launchOptions.version.name].join(" ");
+        const shortcutName = ["Beat Saber", shortcut.version.BSVersion, shortcut.version.name].join(" ");
         const shortcutIconColor = new Color(launchOptions.version.color, "hex");
 
         if(steamShortcut){
             const userId = await tryit(() => this.steam.getActiveUser());
             const icon = await this.createShortcutPng(shortcutIconColor)
             return this.steam.createShortcut(
-                buildSteamShortcutData(shortcutName, icon, shortcutUrl),
+                buildSteamShortcutData(shortcutName, icon, shortcut.launchArgument),
                 userId.result
             )
                 .then(() => true)
@@ -227,7 +191,7 @@ export class BSLauncherService {
         return execOnOs({
             win32: async () => (
                 shell.writeShortcutLink(path.join(app.getPath("desktop"), `${shortcutName}.lnk`), {
-                    target: shortcutUrl,
+                    ...buildWindowsShortcutLink(shortcut.launchArgument),
                     icon: await this.createShortcutIco(shortcutIconColor),
                     iconIndex: 0,
                     description: [shortcutName, launchOptions.version.color].join(" "), // <= Need color in description to help windows know that the shortcut is different
@@ -237,67 +201,81 @@ export class BSLauncherService {
                 path.join(app.getPath("desktop"), `${shortcutName}.desktop`),
                 shortcutName,
                 await this.createShortcutPng(shortcutIconColor),
-                shortcutUrl
+                shortcut.launchArgument
             )
         })
 
     }
 
-    private async openShortcutLaunchWindow(launchOptions: ShortcutParams): Promise<void>{
-        const launchOption = this.shortcutParamsToLaunchOption(launchOptions);
+    private showShortcutError(detail: string): void{
+        dialog.showMessageBox({
+            type: "error",
+            title: "BSManager",
+            message: "This shortcut can't start Beat Saber",
+            detail: `${detail}\n\nTo make a new shortcut, select the version in BSManager, open the gear menu and choose "Create a shortcut".`,
+        }).catch(log.error);
+    }
 
-        const bsPath: string = await (async () => {
-            const bsPath = await this.localVersionService.getInstalledVersionPath(launchOption.version);
-            return bsPath ?? this.localVersionService.getVersionPath(launchOption.version);
-        })().catch((e): null => {
-            log.error(e);
+    /**
+     * Starts the launch saved for a shortcut id (`BSManager --launch=<id>`). The record is validated
+     * again and its version looked up among the installed versions; nothing else comes from the
+     * command line. Shows an error and returns false when nothing is launched.
+     */
+    public async openLaunchShortcut(id?: string): Promise<boolean>{
+        const record = id ? await this.shortcuts.get(id).catch((e): null => {
+            log.error("Unable to read the launch shortcuts", e);
             return null;
-        });
+        }) : null;
 
-        launchOption.version = (await this.localVersionService.getVersionOfBSFolder(bsPath, {
-            steam: launchOption.version.steam,
-            oculus: launchOption.version.oculus,
-        })) ?? launchOption.version;
+        if(!record){
+            log.warn("Unknown launch shortcut id; nothing launched");
+            this.showShortcutError("BSManager doesn't know this shortcut. Shortcuts from older versions of BSManager (bsmanager:// links) or from another computer don't work here.");
+            return false;
+        }
+
+        const installedVersions = await this.localVersionService.getInstalledVersions().catch((e): BSVersion[] => {
+            log.error(e);
+            return [];
+        });
+        const launchOption = resolveLaunchShortcut(record, installedVersions);
+
+        if(!launchOption){
+            log.warn("The version of the launch shortcut is not installed; nothing launched");
+            this.showShortcutError(`Beat Saber ${[record.version.BSVersion, record.version.name].filter(Boolean).join(" ")} is no longer installed.`);
+            return false;
+        }
 
         launchOption.version = {...(await this.remoteVersion.getVersionDetails(launchOption.version.BSVersion)), ...launchOption.version};
 
-        this.ipc.once("shortcut-launch-options", (_data, reply) => {
-            reply(of(launchOption));
-        });
-
-        this.windows.openWindow("shortcut-launch.html");
+        // Bound to the window main creates, before its page loads, so each window gets its own launch
+        this.windows.openWindow("shortcut-launch.html", undefined, window => {
+            const windowId = window.webContents.id;
+            this.shortcutLaunches.set(windowId, { launchOption, launched: false });
+            window.webContents.once("destroyed", () => this.shortcutLaunches.delete(windowId));
+        }).catch(log.error);
+        return true;
     }
 
-}
+    /** The launch main resolved for the shortcut window `senderId`, for display. */
+    public getShortcutLaunchOptions(senderId: number): Observable<LaunchOption>{
+        const shortcutLaunch = this.shortcutLaunches.get(senderId);
+        if(!shortcutLaunch){
+            return throwError(() => new Error("No shortcut launch belongs to this window"));
+        }
+        return of(shortcutLaunch.launchOption);
+    }
 
-type ShortcutParams = {
-    oculusMode?: string;
-    desktopMode?: string;
-    debug?: string;
-    command?: string;
-    skipSteam?: string;
-    mapEditor?: string;
-    protonLogs?: string;
-    parallelViews?: string;
-    version: string;
-    versionName?: string;
-    versionIno?: string;
-    versionSteam?: string;
-    versionOculus?: string;
-}
+    /**
+     * Starts the launch main resolved for the shortcut window `senderId`, once. This path takes no
+     * options from the renderer.
+     */
+    public launchPendingShortcut(senderId: number): Observable<BSLaunchEventData>{
+        const shortcutLaunch = this.shortcutLaunches.get(senderId);
+        if(!shortcutLaunch || shortcutLaunch.launched){
+            return throwError(() => new Error("No shortcut launch is pending for this window"));
+        }
+        shortcutLaunch.launched = true;
+        return this.launch(shortcutLaunch.launchOption);
+    }
 
-type ShortcutLaunchModParam = Exclude<keyof ShortcutParams, "command" | `version${string}`>;
-
-const SHORTCUT_LAUNCH_MOD_PARAMS: [ShortcutLaunchModParam, LaunchMod][] = [
-    ["oculusMode", LaunchMods.OCULUS],
-    ["desktopMode", LaunchMods.FPFC],
-    ["debug", LaunchMods.DEBUG],
-    ["skipSteam", LaunchMods.SKIP_STEAM],
-    ["mapEditor", LaunchMods.EDITOR],
-    ["protonLogs", LaunchMods.PROTON_LOGS],
-    ["parallelViews", LaunchMods.PARALLEL_VIEWS],
-];
-
-type CreateLaunchLinkOptions = {
-    preserveLegacyOptions?: boolean;
 }

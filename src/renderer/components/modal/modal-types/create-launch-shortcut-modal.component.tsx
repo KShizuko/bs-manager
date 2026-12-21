@@ -9,7 +9,6 @@ import { BSLauncherService } from "renderer/services/bs-launcher.service";
 import { useState } from "react";
 import { BsNoteFill } from "renderer/components/svgs/icons/bs-note-fill.component";
 import { useThemeColor } from "renderer/hooks/use-theme-color.hook";
-import { ChevronTopIcon } from "renderer/components/svgs/icons/chevron-top-icon.component";
 import Tippy from "@tippyjs/react";
 import { LaunchMod, LaunchMods } from "shared/models/bs-launch/launch-option.interface";
 import { BsStore } from "shared/models/bs-store.enum";
@@ -27,14 +26,12 @@ export const CreateLaunchShortcutModal: ModalComponent<{ steamShortcut: boolean,
         if (!isOculusVersion) { return launchOption; }
         return {...launchOption, launchMods: (launchOption.launchMods ?? []).filter(mod => mod !== LaunchMods.OCULUS)};
     });
-    const [advanced, setAdvanced] = useState(!!launchOption.command?.length);
-    const [command, setCommand] = useState(launchOption.command || "");
     const [steamShortcut, setSteamShortcut] = useState(false);
 
     const completeModal = () => {
-        const shortcutLaunchOption = {
-            ...launchOption,
-            command: command.trim(),
+        // Shortcuts keep launch mods only; main doesn't save an advanced launch command for them.
+        const shortcutLaunchOption: LaunchOption = {
+            version: launchOption.version,
             launchMods: isOculusVersion ? (launchOption.launchMods ?? []).filter(mod => mod !== LaunchMods.OCULUS) : launchOption.launchMods,
         };
         resolver({exitCode: ModalExitCode.COMPLETED, data: { launchOption: shortcutLaunchOption, steamShortcut }});
@@ -89,25 +86,6 @@ export const CreateLaunchShortcutModal: ModalComponent<{ steamShortcut: boolean,
                         </Tippy>
                     </div>
                 )}
-            </div>
-            <div className="w-full rounded-md bg-light-main-color-1 dark:bg-main-color-1">
-                <div className="flex items-center justify-between cursor-pointer pl-3 pr-1 py-1" onClick={() => setAdvanced(prev => !prev)}>
-                    <span className="font-bold">{t("modals.create-launch-shortcut.advanced-launch")}</span>
-                    <ChevronTopIcon className={`h-8 transition-transform ${advanced ? "rotate-180" : ""}`}/>
-                </div>
-                <div className={`grid grid-rows-[0fr] transition-[grid-template-rows] ${advanced ? "!grid-rows-[1fr]" : ""}`}>
-                    <div className="overflow-hidden">
-                        <div className="p-2">
-                            <input
-                                type="text"
-                                className="w-full rounded-md text-center outline-none bg-light-main-color-3 dark:bg-main-color-3"
-                                placeholder={t("pages.version-viewer.launch-mods.advanced-launch.placeholder")}
-                                value={command}
-                                onChange={e => setCommand(e.target.value)}
-                            />
-                        </div>
-                    </div>
-                </div>
             </div>
             <Tippy placement="right" theme="default" content={t("modals.create-launch-shortcut.steam-shortcut-tippy")}>
                 <div className="h-full flex items-center gap-1.5 mt-3 mb-4 w-fit pr-1">

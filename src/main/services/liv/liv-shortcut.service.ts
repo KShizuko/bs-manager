@@ -7,7 +7,6 @@ import { BSVersion } from "shared/bs-version.interface";
 import { debounceTime, distinctUntilChanged, map } from "rxjs";
 import equal from "fast-deep-equal";
 import sanitize from "sanitize-filename";
-import { tryit } from "../../../shared/helpers/error.helpers";
 import log from "electron-log"
 
 export class LivShortcut {
@@ -37,14 +36,11 @@ export class LivShortcut {
 
             this.versionManager.loadedVersions$.pipe(debounceTime(1000), distinctUntilChanged((prev, curr) => equal(prev, curr)), map(versions => versions.filter(v => !v.steam))).subscribe(versions => {
                 (async () => {
-                    const clearedLaunchOptions = (await this.clearLivShortcuts().catch(() => [] as LivEntry[]))?.map(entry => {
-                        return tryit(() => this.launcher.shortcutLinkToLaunchOptions(entry.arguments)).result;
-                    });
+                    // Entries are rebuilt on every change; identical launch records keep their ids
+                    await this.clearLivShortcuts().catch(() => [] as LivEntry[]);
 
-                    versions.forEach(version => this.createLivShortcut({
-                        ...(clearedLaunchOptions?.find(launchOpt => launchOpt.version.ino === version.ino) ?? {}),
-                        version
-                    }));
+                    versions.forEach(version => this.createLivShortcut({ version, launchMods: [] })
+                        .catch(err => log.error("Error while creating a LIV shortcut", err)));
                 })().catch(err => log.error("Error while creating LIV shortcuts", err));
             });
         });
@@ -74,7 +70,7 @@ export class LivShortcut {
             name: this.buildShortcutName(launchOptions.version),
             installPath: await this.versionManager.getInstalledVersionPath(launchOptions.version),
             executable: app.getPath("exe"),
-            arguments: this.launcher.createLaunchLink(launchOptions, { preserveLegacyOptions: true })
+            arguments: await this.launcher.saveLaunchShortcut(launchOptions)
         };
     }
 
