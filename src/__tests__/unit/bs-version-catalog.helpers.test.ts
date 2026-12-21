@@ -73,7 +73,7 @@ describe("parseBSVersionCatalogEntry", () => {
         const entry = {
             BSVersion: "1.40.8",
             ReleaseURL: "http://steamcommunity.com/games/620980/announcements",
-            ReleaseImg: "javascript:alert(1)",
+            ReleaseImg: "data:image/svg+xml,<svg/>",
             ReleaseDate: "2025-07-24",
             year: "25",
             recommended: "true",

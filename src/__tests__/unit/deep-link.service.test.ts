@@ -79,7 +79,7 @@ describe("DeepLinkService OneClick confirmation", () => {
         await deepLinks.dispatchLinkOpened(link);
 
         expect(windows.getWindows).toHaveBeenCalledWith("index.html");
-        const calls = (dialog.showMessageBox as jest.Mock).mock.calls;
+        const { calls } = (dialog.showMessageBox as jest.Mock).mock;
         expect(calls.map(([parent]) => parent).slice(0, 2)).toEqual([mainB, mainA]);
         expect(calls[2]).toEqual([expect.objectContaining({ title: "BSManager" })]);
     });
