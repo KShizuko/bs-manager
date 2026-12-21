@@ -49,6 +49,7 @@ function setup(saved?: SteamDownloadSession) {
     const processes: FakeProcess[] = [];
     const storage = memoryStorage(saved);
     const commitVersion = jest.fn(async (): Promise<void> => undefined);
+    const logger = { info: jest.fn(), warn: jest.fn() };
     let ids = 0;
     const downloader = new SteamDownloader({
         createProcess: (options, _, onSession) => {
@@ -60,6 +61,7 @@ function setup(saved?: SteamDownloadSession) {
         commitVersion,
         storage,
         createId: () => `download-${++ids}`,
+        logger,
     });
 
     const start = (request: SteamDownloadRequest = { bsVersion: version }) => {
@@ -68,7 +70,7 @@ function setup(saved?: SteamDownloadSession) {
         return run;
     };
 
-    return { downloader, processes, storage, commitVersion, start };
+    return { downloader, processes, storage, commitVersion, logger, start };
 }
 
 describe("Steam download module", () => {
@@ -160,7 +162,7 @@ describe("Steam download module", () => {
     });
 
     it("does not ask for a lasting session that secure storage could not keep", async () => {
-        const { downloader, processes, storage, start } = setup();
+        const { downloader, processes, storage, logger, start } = setup();
         storage.secure = false;
         start();
         await flush();
@@ -168,6 +170,113 @@ describe("Steam download module", () => {
         await flush();
         expect(processes[1].options.remember).toBe(false);
         expect(processes[1].onSession).toBeUndefined();
+        expect(logger.info).toHaveBeenCalledWith("Steam login not remembered: secure credential storage unavailable");
+    });
+
+    it("keeps a remembered session while the secret store is unavailable", async () => {
+        const { downloader, processes, storage, logger, start } = setup({ username: "account", refreshToken: "token" });
+        storage.secure = false;
+        const run = start();
+        await flush();
+
+        expect(processes[0].options.qr).toBe(true);
+        expect(logger.info).toHaveBeenCalledWith("Steam remembered session not used: secure credential storage unavailable");
+
+        downloader.respond("download-1", { type: "Password", username: "account", password: "wrong", stay: true });
+        await flush();
+        processes[1].fail(DepotDownloaderErrorEvent.InvalidCredentials);
+        await flush();
+
+        expect(run.error.code).toBe(DepotDownloaderErrorEvent.InvalidCredentials);
+        expect(storage.username).toBe("account");
+        expect(storage.sessions.get("account")).toEqual({ username: "account", refreshToken: "token" });
+    });
+
+    it("forgets a username whose token is missing once the secret store is available", async () => {
+        const { storage, start } = setup({ username: "account", refreshToken: "token" });
+        storage.sessions.clear();
+        start();
+        await flush();
+        expect(storage.username).toBeUndefined();
+    });
+
+    it("keeps the session and fails the download when the token can't be read", async () => {
+        const { processes, storage, start } = setup({ username: "account", refreshToken: "token" });
+        storage.loadSession = async () => { throw Object.assign(new Error("permission denied"), { code: "EACCES" }); };
+        const run = start();
+        await flush();
+
+        expect(processes).toHaveLength(0);
+        expect(run.error.code).toBe(DepotDownloaderErrorEvent.Unknown);
+        expect(storage.username).toBe("account");
+        expect(storage.sessions.get("account")).toEqual({ username: "account", refreshToken: "token" });
+    });
+
+    it("saves the token before the username so a failed save leaves no login behind", async () => {
+        const { downloader, processes, storage, start } = setup();
+        storage.saveSession = async () => { throw new Error("Secure credential storage unavailable"); };
+        start();
+        await flush();
+        downloader.respond("download-1", { type: "Password", username: "account", password: "secret", stay: true });
+        await flush();
+
+        await expect(processes[1].onSession({ username: "account", refreshToken: "token" })).rejects.toThrow();
+        expect(storage.username).toBeUndefined();
+        expect(await downloader.session.exists()).toBe(false);
+    });
+
+    it("discards a token that arrives after logging out during the download", async () => {
+        const { downloader, processes, storage, start } = setup();
+        const run = start();
+        await flush();
+        downloader.respond("download-1", { type: "Password", username: "account", password: "secret", stay: true });
+        await flush();
+
+        await downloader.session.clear();
+        await processes[1].onSession({ username: "account", refreshToken: "token" });
+        processes[1].finish();
+        await flush();
+
+        expect(run.completed).toBe(true);
+        expect(storage.username).toBeUndefined();
+        expect(storage.sessions.size).toBe(0);
+        expect(await downloader.session.exists()).toBe(false);
+    });
+
+    it("remembers a login made after logging out", async () => {
+        const { downloader, processes, storage, start } = setup();
+        start();
+        await flush();
+        await downloader.session.clear();
+
+        downloader.respond("download-1", { type: "Password", username: "account", password: "secret", stay: true });
+        await flush();
+        await processes[1].onSession({ username: "account", refreshToken: "token" });
+
+        expect(storage.username).toBe("account");
+        expect(storage.sessions.get("account")).toEqual({ username: "account", refreshToken: "token" });
+    });
+
+    it("ends logged out when the logout lands while the token is being saved", async () => {
+        const { downloader, processes, storage, start } = setup();
+        let release: () => void;
+        const writing = new Promise<void>(resolve => { release = resolve; });
+        const saveSession = storage.saveSession;
+        storage.saveSession = async session => { await writing; await saveSession(session); };
+        start();
+        await flush();
+        downloader.respond("download-1", { type: "Password", username: "account", password: "secret", stay: true });
+        await flush();
+
+        const saved = processes[1].onSession({ username: "account", refreshToken: "token" });
+        await flush();
+        const cleared = downloader.session.clear();
+        release();
+        await Promise.all([saved, cleared]);
+
+        expect(storage.username).toBeUndefined();
+        expect(storage.sessions.size).toBe(0);
+        expect(await downloader.session.exists()).toBe(false);
     });
 
     it("asks for the mobile approval", async () => {
@@ -197,7 +306,37 @@ describe("Steam download module", () => {
         expect(await downloader.session.exists()).toBe(false);
     });
 
-    it("fails with the bs-downloader error code and forgets the session", async () => {
+    it("forgets a remembered session whose token Steam rejected and asks to log in", async () => {
+        const { processes, storage, start } = setup({ username: "account", refreshToken: "revoked" });
+        const run = start();
+        await flush();
+
+        processes[0].fail(DepotDownloaderErrorEvent.TokenRejected);
+        await flush();
+
+        expect(processes[1].options.qr).toBe(true);
+        expect(run.types()).toEqual(["Started", "NeedsLogin"]);
+        expect(run.error).toBeUndefined();
+        expect(storage.username).toBeUndefined();
+        expect(storage.sessions.size).toBe(0);
+    });
+
+    it("keeps a remembered session after a network failure and does not ask to log in", async () => {
+        const { processes, storage, start } = setup({ username: "account", refreshToken: "token" });
+        const run = start();
+        await flush();
+
+        processes[0].fail(DepotDownloaderErrorEvent.ConnectionError);
+        await flush();
+
+        expect(processes).toHaveLength(1);
+        expect(run.types()).toEqual(["Started"]);
+        expect(run.error.code).toBe(DepotDownloaderErrorEvent.ConnectionError);
+        expect(storage.username).toBe("account");
+        expect(storage.sessions.get("account")).toEqual({ username: "account", refreshToken: "token" });
+    });
+
+    it.each([DepotDownloaderErrorEvent.ConnectionError, DepotDownloaderErrorEvent._404, DepotDownloaderErrorEvent.DirectoryCreate, DepotDownloaderErrorEvent.UnpinnedManifest])("fails with the bs-downloader error code %s and keeps the session", async code => {
         const { downloader, processes, storage, commitVersion, start } = setup();
         const run = start();
         await flush();
@@ -207,15 +346,31 @@ describe("Steam download module", () => {
 
         processes[1].info(DepotDownloaderInfoEvent.Progress, "10");
         processes[1].info(DepotDownloaderInfoEvent.Progress, "10");
-        processes[1].fail(DepotDownloaderErrorEvent.ConnectionError);
+        processes[1].fail(code);
         await flush();
 
         expect(run.error).toBeInstanceOf(CustomError);
-        expect(run.error.code).toBe(DepotDownloaderErrorEvent.ConnectionError);
+        expect(run.error.code).toBe(code);
         expect(run.completed).toBe(false);
+        expect(storage.username).toBe("account");
+        expect(storage.sessions.get("account")).toEqual({ username: "account", refreshToken: "token" });
+        expect(commitVersion).not.toHaveBeenCalled();
+    });
+
+    it("forgets a new session when Steam then denies access", async () => {
+        const { downloader, processes, storage, start } = setup();
+        const run = start();
+        await flush();
+        downloader.respond("download-1", { type: "Password", username: "account", password: "secret", stay: true });
+        await flush();
+        await processes[1].onSession({ username: "account", refreshToken: "token" });
+
+        processes[1].fail(DepotDownloaderErrorEvent.AccessDenied);
+        await flush();
+
+        expect(run.error.code).toBe(DepotDownloaderErrorEvent.AccessDenied);
         expect(storage.username).toBeUndefined();
         expect(storage.sessions.size).toBe(0);
-        expect(commitVersion).not.toHaveBeenCalled();
     });
 
     it("reports a missing bs-downloader executable", async () => {

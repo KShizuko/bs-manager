@@ -32,6 +32,9 @@ import { AutoUpdate } from "shared/models/config";
 const isDebug = process.env.NODE_ENV === "development" || process.env.DEBUG_PROD === "true";
 const staticConfig = StaticConfigurationService.getInstance();
 
+// Log filters are main-only, never exposed to the renderer: a secret sent as a filter would stay in
+// main for the app's lifetime, its masking shows where it occurs, and a renderer pattern could hide
+// any log line (a non-global RegExp even makes the log hook throw).
 export const filterStrings = new Set<string>();
 export const filterPatterns = new Set<RegExp>();
 
@@ -176,14 +179,6 @@ if (!gotTheLock) {
         // Log renderer errors
         ipcMain.on("log-error", (_, args: IpcRequest<unknown>) => {
             log.error(args?.args);
-        });
-
-        ipcMain.on("add-filter-string", (_, args: IpcRequest<string>) => {
-            filterStrings.add(args?.args);
-        });
-
-        ipcMain.on("add-filter-pattern", (_, args: IpcRequest<string>) => {
-            filterPatterns.add(new RegExp(args?.args));
         });
 
     }).catch(log.error);

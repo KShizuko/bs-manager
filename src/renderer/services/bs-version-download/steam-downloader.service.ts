@@ -11,7 +11,7 @@ import { DepotDownloaderErrorEvent, DepotDownloaderWarningEvent } from "../../..
 import { SteamDownloadAnswer, SteamDownloadEvent } from "shared/models/bs-version-download/steam-download.model";
 import { SteamMobileApproveModal } from "renderer/components/modal/modal-types/bs-downgrade/steam-mobile-approve-modal.component";
 import { DownloaderServiceInterface, StoreDownloadOptions } from "./bs-store-downloader.interface";
-import { addFilterStringLog, logRenderError } from "renderer";
+import { logRenderError } from "renderer";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 
 export class SteamDownloaderService implements DownloaderServiceInterface {
@@ -107,7 +107,8 @@ export class SteamDownloaderService implements DownloaderServiceInterface {
                 if (res.exitCode !== ModalExitCode.COMPLETED) { return stopIfRunning(); }
                 if (res.data.method !== "form") { return; }
 
-                if (res.data.password) { addFilterStringLog(res.data.password); }
+                // The password goes only to this answer, never into a log filter: no log line can
+                // contain it, and a filter would keep it in main for the app's lifetime.
                 this.respond(downloadId, { type: "Password", username: res.data.username, password: res.data.password, stay: res.data.stay });
             };
 

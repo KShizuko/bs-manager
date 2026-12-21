@@ -79,9 +79,18 @@ installation metadata only after confirmed success.
 The host stores remembered refresh tokens with Electron safeStorage. Passwords
 are never persisted. Linux needs an available secret store such as Secret Service
 or KWallet for persistence; the `basic_text` fallback is refused. Downloads still
-work without a secret store, but the user must sign in again. Existing
+work without a secret store, but the user must sign in again. A saved session
+stays while the store is unavailable (KWallet in Gaming Mode, say) and is used
+again once it is back. While the store is available, a token that is missing or
+doesn't decrypt is forgotten; other read errors fail the download and keep it.
+The host forgets a session only when Steam refuses it
+(`TokenRejected`, `InvalidCredentials`, `AccessDenied`, `NotAllowed`, or an
+`Info/Password` request), not after network, CDN, disk or manifest errors. A token
+that arrives after the user logged out is discarded. Existing
 DepotDownloader session files are not imported, so the first download after
-migration requires signing in again.
+migration requires signing in again. They are not deleted either: DepotDownloader
+kept them in .NET isolated storage (`account.config`), under directory names the
+.NET runtime derives, which BSManager doesn't know.
 
 Without `remember`, a fresh login's token never leaves the process. A password
 login asks Steam for an ephemeral session. A QR login cannot ask: the approving

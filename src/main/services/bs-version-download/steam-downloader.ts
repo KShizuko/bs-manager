@@ -38,11 +38,27 @@ interface Attempt {
 
 const PASSWORD_REQUIRED = "PasswordRequired";
 
+// Only Steam refusing the account or its token shows that a remembered session is dead. Forgetting
+// it after network, CDN, disk or manifest errors would train users to retype their password.
+// NotAllowed is Steam's unclassified refusal; keeping a dead session would fail every download
+// without ever asking to log in again. A password request arrives as Info/Password and becomes
+// PASSWORD_REQUIRED; bs-downloader never sends Error/Password.
+const AUTHENTICATION_FAILURES = new Set<string>([
+    PASSWORD_REQUIRED,
+    DepotDownloaderErrorEvent.TokenRejected,
+    DepotDownloaderErrorEvent.InvalidCredentials,
+    DepotDownloaderErrorEvent.AccessDenied,
+    DepotDownloaderErrorEvent.NotAllowed,
+]);
+
 export class SteamDownloader {
 
     private current?: Run;
     private released: Promise<void> = Promise.resolve();
     private sessionWrites: Promise<void> = Promise.resolve();
+    // Every clear (a logout included) moves it on, so a token from a process started before the
+    // clear is discarded instead of bringing the session back.
+    private sessionGeneration = 0;
 
     public constructor(private readonly deps: SteamDownloaderDependencies) {}
 
@@ -52,7 +68,10 @@ export class SteamDownloader {
             await this.sessionWrites;
             return this.deps.storage.loadUsername();
         },
-        clear: (): Promise<void> => this.writeSession(() => this.deps.storage.clear()),
+        clear: (): Promise<void> => {
+            this.sessionGeneration++;
+            return this.writeSession(() => this.deps.storage.clear());
+        },
         importLegacyUsername: (username: string): Promise<void> => this.writeSession(async () => {
             if (!username || await this.deps.storage.loadUsername()) { return; }
             await this.deps.storage.saveUsername(username);
@@ -69,7 +88,11 @@ export class SteamDownloader {
             this.runDownload(run, request).then(() => this.endRun(run), async (error: unknown) => {
                 if (run.ended) { return; }
                 this.deps.logger?.warn("Steam download failed", error);
-                await this.session.clear().catch(noop);
+                // Without the secret store this run neither read nor wrote the saved session, so a
+                // refusal says nothing about it (e.g. a wrong password typed in Gaming Mode).
+                if (isAuthenticationFailure(error) && this.deps.storage.canSave()) {
+                    await this.session.clear().catch(noop);
+                }
                 this.endRun(run, toDownloadError(error));
             });
 
@@ -101,10 +124,15 @@ export class SteamDownloader {
         return result;
     }
 
-    private rememberSession(session: SteamDownloadSession): Promise<void> {
+    private rememberSession(session: SteamDownloadSession, generation: number): Promise<void> {
         return this.writeSession(async () => {
-            await this.deps.storage.saveUsername(session.username);
+            if (generation !== this.sessionGeneration) {
+                this.deps.logger?.info("Steam session not remembered: logged out during the download");
+                return;
+            }
+            // The token first: a failed save must not leave a username that looks like a login.
             await this.deps.storage.saveSession(session);
+            await this.deps.storage.saveUsername(session.username);
         });
     }
 
@@ -150,6 +178,15 @@ export class SteamDownloader {
         const username = await this.session.username();
         if (!username) { return false; }
 
+        // The secret store can be missing for a while (KWallet doesn't run in Gaming Mode), and the
+        // token can't be read then. It is still good: keep it and log in for this download only.
+        if (!this.deps.storage.canSave()) {
+            this.deps.logger?.info("Steam remembered session not used: secure credential storage unavailable");
+            return false;
+        }
+
+        // With the store available, a token that is missing or doesn't decrypt is gone for good. Other
+        // read errors reject, fail this download and keep the session.
         const saved = await this.deps.storage.loadSession(username);
         if (!saved) {
             await this.session.clear();
@@ -163,7 +200,8 @@ export class SteamDownloader {
             return true;
         } catch (error) {
             if (run.ended) { return true; }
-            this.deps.logger?.info("Steam remembered session did not work, asking to log in", (error as CustomError)?.code);
+            if (!isAuthenticationFailure(error)) { throw error; }
+            this.deps.logger?.info("Steam remembered session was refused, asking to log in", (error as CustomError).code);
             await this.session.clear().catch(noop);
             return false;
         }
@@ -196,9 +234,10 @@ export class SteamDownloader {
         await run.process?.stop();
         if (run.ended) { return { done: Promise.resolve() }; }
 
+        const generation = this.sessionGeneration;
         let process: SteamDownloadProcess;
         try {
-            process = this.deps.createProcess({ ...options, remember }, version, remember ? session => this.rememberSession(session) : undefined);
+            process = this.deps.createProcess({ ...options, remember }, version, remember ? session => this.rememberSession(session, generation) : undefined);
         } catch (error) {
             return { done: Promise.reject(error) };
         }
@@ -250,6 +289,10 @@ export class SteamDownloader {
                 return undefined;
         }
     }
+}
+
+function isAuthenticationFailure(error: unknown): boolean {
+    return error instanceof CustomError && AUTHENTICATION_FAILURES.has(error.code);
 }
 
 function toDownloadError(error: unknown): CustomError {

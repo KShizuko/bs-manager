@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, readdir, rm } from "fs/promises";
+import { createHash } from "crypto";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
 import { clearSteamDownloadSessions, loadSteamDownloadSession, loadSteamUsername, saveSteamDownloadSession, saveSteamUsername, steamSessionStorage } from "main/services/bs-version-download/steam-download-session";
@@ -52,6 +53,23 @@ describe("remembered Steam downloader sessions", () => {
         expect(await loadSteamDownloadSession("Other")).toBeUndefined();
         expect(await readdir(mockDirectory)).toEqual([]);
         await expect(clearSteamDownloadSessions()).resolves.toBeUndefined();
+    });
+
+    it("treats only a missing or undecryptable token as gone and rethrows other read errors", async () => {
+        const directory = path.join(mockDirectory, "steam-sessions");
+        const file = path.join(directory, `${createHash("sha256").update("account").digest("hex")}.bin`);
+        expect(await loadSteamDownloadSession("account")).toBeUndefined();
+
+        await mkdir(directory, { recursive: true });
+        await writeFile(file, "not a session");
+        expect(await loadSteamDownloadSession("account")).toBeUndefined();
+        await writeFile(file, Buffer.from("null").map(byte => byte ^ 0x55));
+        expect(await loadSteamDownloadSession("account")).toBeUndefined();
+
+        // A directory in its place fails with EISDIR, standing in for EACCES or EIO.
+        await rm(file);
+        await mkdir(file);
+        await expect(loadSteamDownloadSession("account")).rejects.toThrow();
     });
 
     it("reports whether a token could be saved securely", () => {

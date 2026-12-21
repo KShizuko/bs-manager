@@ -7,6 +7,7 @@ import { SteamDownloadSession } from "main/models/bs-downloader.class";
 export interface SteamSessionStorage {
     loadUsername(): Promise<string | undefined>;
     saveUsername(username: string): Promise<void>;
+    /** Undefined only when the token is missing or doesn't decrypt; rejects on other read errors. */
     loadSession(username?: string): Promise<SteamDownloadSession | undefined>;
     saveSession(session: SteamDownloadSession): Promise<void>;
     clear(): Promise<void>;
@@ -44,9 +45,18 @@ async function writeAtomically(destination: string, data: string | Buffer): Prom
 
 export async function loadSteamDownloadSession(username?: string): Promise<SteamDownloadSession | undefined> {
     if (!username || !encryptionAvailable()) { return undefined; }
+    // Only a missing file or one that doesn't decrypt to a session means the token is gone. Any
+    // other read error (EACCES, EIO, EMFILE) is thrown, so the caller keeps the session.
+    let encrypted: Buffer;
     try {
-        const saved: SteamDownloadSession = JSON.parse(safeStorage.decryptString(await readFile(sessionPath(username))));
-        if (typeof saved.username !== "string" || typeof saved.refreshToken !== "string" || saved.username.toLowerCase() !== username.trim().toLowerCase()) { return undefined; }
+        encrypted = await readFile(sessionPath(username));
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") { return undefined; }
+        throw error;
+    }
+    try {
+        const saved: SteamDownloadSession = JSON.parse(safeStorage.decryptString(encrypted));
+        if (typeof saved?.username !== "string" || typeof saved.refreshToken !== "string" || saved.username.toLowerCase() !== username.trim().toLowerCase()) { return undefined; }
         return saved;
     } catch { return undefined; }
 }
