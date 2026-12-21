@@ -26,15 +26,15 @@ The inherited code doesn't meet all of this yet. Open audit findings include:
 - OneClick links (`bsplaylist://` fetches any URL once confirmed): dormant while switched off in
   `src/shared/frame-features.ts`; fix before re-enabling;
 - the map search cache (`song_details_cache_v1.gz`), fetched from Zagrios' beat-saber-scraped-maps
-  master: dormant while switched off in `src/shared/frame-features.ts`; fix before re-enabling;
-- the `allowBuilds` entries, which have no stated reasons yet.
+  master: dormant while switched off in `src/shared/frame-features.ts`; fix before re-enabling.
 
 New code must meet the model, and every change moves existing code towards it.
 
 - npm packages: only through the two lockfiles (registry tarballs with sha512 integrity), installed
-  with `--frozen-lockfile`. Install scripts run only for packages listed in the root
-  `pnpm-workspace.yaml` (`allowBuilds`), each with a stated reason, and for the two projects' own
-  `preinstall`/`postinstall` scripts (package.json, release/app/package.json). Rust crates: only
+  with `--frozen-lockfile`. No dependency's install script runs; the root `pnpm-workspace.yaml`
+  (`allowBuilds`) says for each why it isn't needed, and one that isn't listed there fails the
+  install (`strictDepBuilds`). Allow one only with a stated reason. Only the two projects' own
+  `preinstall`/`postinstall` scripts run (package.json, release/app/package.json). Rust crates: only
   through `Cargo.lock` (`--locked`).
 - The app's own components and tools are bundled or pinned by SHA-256 in this repository, never
   taken from a remote "latest". That covers bs-arm64, bs-downloader, helper scripts and the
