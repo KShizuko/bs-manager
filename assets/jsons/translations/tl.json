@@ -447,6 +447,7 @@
                         "ConnectionTimeout": "Mukhang mabagal ang iyong koneksyon sa internet 🥶",
                         "ConnectionLost": "Nawala ang koneksyon, subukan muli...",
                         "ConnectionError": "Hindi makakonekta sa Steam, subukan muli...",
+                        "SessionNotRevoked": "Hindi nakumpirma ng Steam na natapos na ang sign-in na ginamit sa download na ito. Maaari mo itong alisin sa mga authorized device ng iyong Steam account.",
                         "Unknown": "May nangyaring kakaiba 🤔 Mukhang mabagal ang iyong koneksyon."
                     }
                 },

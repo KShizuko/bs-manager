@@ -58,14 +58,16 @@ The first command is:
 ```
 
 `manifest` is a decimal string to preserve all 64 bits in JavaScript. Alternatively,
-send a saved `refreshToken`, or `qr: true`. Guard replies use
+send a saved `refreshToken`, or `qr: true`. `remember: true` asks to keep the Steam
+session for later downloads; it is false when missing. Guard replies use
 `{"command":"input","value":"ABCDE"}`. `{"command":"cancel"}` or stdin EOF
 cancels network and disk work. The host waits for exit before starting a replacement
 process and force-terminates an unresponsive process after five seconds.
 
 Every response has `version`, `type`, `subType` and `data`. Info/Error/Warning events
-map to the existing frontend contract. `Session/Authenticated` is consumed only by
-the Electron backend. Diagnostic events identify authentication, CM, authorization
+map to the existing frontend contract. `Session/Authenticated` carries the refresh
+token, is sent only with `remember: true` and is consumed only by the Electron
+backend. Diagnostic events identify authentication, CM, authorization
 and CDN failures without logging passwords, tokens or QR challenges.
 
 Success requires both `Info/Finished` and exit code zero. An unexpected process
@@ -80,6 +82,26 @@ or KWallet for persistence; the `basic_text` fallback is refused. Downloads stil
 work without a secret store, but the user must sign in again. Existing
 DepotDownloader session files are not imported, so the first download after
 migration requires signing in again.
+
+Without `remember`, a fresh login's token never leaves the process. A password
+login asks Steam for an ephemeral session. A QR login cannot ask: the approving
+phone chooses the persistence. Either way, the downloader revokes the refresh token
+with `IAuthenticationService/RevokeToken` (action Permanent, four-second limit) when
+the download finishes, fails or is cancelled. With `remember`, a fresh token is
+revoked the same way if the run ends before `Session/Authenticated` handed it to
+the host. A token the host supplied as `refreshToken` is never revoked by the
+downloader.
+
+Revocation is best effort and doesn't change the download's result. For a
+finished or failed download, a failure is reported as `Warning/SessionNotRevoked`,
+and the user can then remove the session from the Steam account's authorized
+devices. After a cancel the host no longer listens, so a failure there goes
+unreported, and the host's five-second termination can cut it short. If the host
+stops reading stdout, the downloader cancels the run, revokes and exits with
+failure; a token whose `Session/Authenticated` line could not be written is
+revoked too. The host only asks for `remember` when safeStorage can keep the
+token. A token that Steam issues at the instant of a cancel, or that fails the poll
+response's checks, is not revoked either; it never leaves the process.
 
 HTTPS authentication, CM WebSockets and CDN requests share a proxy-aware HTTP
 transport. It inherits HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY, including

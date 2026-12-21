@@ -185,7 +185,10 @@ export class SteamDownloader {
 
         qr.done.catch(noop);
 
-        const attempt = await this.startAttempt(run, { ...target, username: answer.username, password: answer.password }, version, { remember: answer.stay });
+        // A token Steam made persistent but nobody can store would outlive the download unseen.
+        const remember = answer.stay && this.deps.storage.canSave();
+        if (answer.stay && !remember) { this.deps.logger?.info("Steam login not remembered: secure credential storage unavailable"); }
+        const attempt = await this.startAttempt(run, { ...target, username: answer.username, password: answer.password }, version, { remember });
         await attempt.done;
     }
 
@@ -195,7 +198,7 @@ export class SteamDownloader {
 
         let process: SteamDownloadProcess;
         try {
-            process = this.deps.createProcess(options, version, remember ? session => this.rememberSession(session) : undefined);
+            process = this.deps.createProcess({ ...options, remember }, version, remember ? session => this.rememberSession(session) : undefined);
         } catch (error) {
             return { done: Promise.reject(error) };
         }

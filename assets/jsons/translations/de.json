@@ -447,6 +447,7 @@
                         "ConnectionTimeout": "Deine Internetverbindung scheint instabil zu sein 🥶",
                         "ConnectionLost": "Die Verbindung wurde unterbrochen, versuche es erneut...",
                         "ConnectionError": "Kann keine Verbindung zu Steam herstellen, versuche es erneut...",
+                        "SessionNotRevoked": "Steam hat das Beenden der Anmeldung für diesen Download nicht bestätigt. Du kannst sie in den autorisierten Geräten deines Steam-Kontos entfernen.",
                         "Unknown": "Etwas Seltsames ist passiert 🤔 Deine Verbindung ist wahrscheinlich instabil."
                     }
                 },

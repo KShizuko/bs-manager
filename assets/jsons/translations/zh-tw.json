@@ -447,6 +447,7 @@
                         "ConnectionTimeout": "你的網路連接似乎不穩定 🥶",
                         "ConnectionLost": "連接已遺失，請重試...",
                         "ConnectionError": "無法連接到 Steam，請重試...",
+                        "SessionNotRevoked": "Steam 未確認已結束本次下載使用的登入工作階段。你可以在 Steam 帳戶的已授權裝置中將其移除。",
                         "Unknown": "發生了奇怪的事情 🤔 你的連接可能不穩定。"
                     }
                 },

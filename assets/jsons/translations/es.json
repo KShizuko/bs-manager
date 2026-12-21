@@ -447,6 +447,7 @@
                         "ConnectionTimeout": "Tu conexión a Internet parece inestable 🥶",
                         "ConnectionLost": "Se ha perdido la conexión, inténtalo de nuevo...",
                         "ConnectionError": "No se puede conectar a Steam, reintentando...",
+                        "SessionNotRevoked": "Steam no confirmó el cierre de la sesión usada para esta descarga. Puedes eliminarla en los dispositivos autorizados de tu cuenta de Steam.",
                         "Unknown": "Algo extraño ha ocurrido 🤔 Tu conexión es probablemente inestable."
                     }
                 },

@@ -10,6 +10,8 @@ export interface SteamSessionStorage {
     loadSession(username?: string): Promise<SteamDownloadSession | undefined>;
     saveSession(session: SteamDownloadSession): Promise<void>;
     clear(): Promise<void>;
+    /** A token can be saved only through safeStorage with a real secret store, never basic_text. */
+    canSave(): boolean;
 }
 
 function sessionsDirectory(): string {
@@ -75,4 +77,5 @@ export const steamSessionStorage: SteamSessionStorage = {
     loadSession: loadSteamDownloadSession,
     saveSession: saveSteamDownloadSession,
     clear: clearSteamDownloadSessions,
+    canSave: encryptionAvailable,
 };

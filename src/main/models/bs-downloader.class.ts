@@ -21,6 +21,8 @@ export interface BsDownloaderOptions {
     password?: string;
     refreshToken?: string;
     qr?: boolean;
+    /** Without it, bs-downloader keeps its Steam session to itself and revokes it when done. */
+    remember?: boolean;
 }
 
 interface Logger {
@@ -30,7 +32,7 @@ interface Logger {
 
 const PROTOCOL_VERSION = 1;
 const MAX_LINE_LENGTH = 128 * 1024;
-const DIAGNOSTIC_STAGES = new Set(["Authentication", "SteamConnection", "DepotAuthorization", "ManifestAuthorization", "CDN", "CDNAuthorization", "CDNRetry", "ContentFailure"]);
+const DIAGNOSTIC_STAGES = new Set(["Authentication", "SteamConnection", "DepotAuthorization", "ManifestAuthorization", "CDN", "CDNAuthorization", "CDNRetry", "ContentFailure", "SessionRevocation"]);
 const EVENT_TYPES = {
     [DepotDownloaderEventType.Info]: new Set<string>(Object.values(DepotDownloaderInfoEvent)),
     [DepotDownloaderEventType.Error]: new Set<string>(Object.values(DepotDownloaderErrorEvent)),
@@ -45,6 +47,10 @@ function logDiagnostic(subType: string, data: unknown, logger?: Logger): void {
     }
     if (subType === "CDNRetry" && typeof data === "string" && EVENT_TYPES.Error.has(data)) {
         logger?.info("bs-downloader CDN failure:", data);
+    }
+    // An error code or Steam's EResult number; neither can carry a token.
+    if (subType === "SessionRevocation" && typeof data === "string" && (EVENT_TYPES.Error.has(data) || /^-?\d{1,6}$/.test(data))) {
+        logger?.warn("bs-downloader could not revoke the Steam session:", data);
     }
     if (subType === "CDN" && data && typeof data === "object") {
         const { host } = data as Record<string, unknown>;

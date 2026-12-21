@@ -25,16 +25,18 @@ class FakeProcess implements SteamDownloadProcess {
     public fail(code: DepotDownloaderErrorEvent) { this.events.next({ type: DepotDownloaderEventType.Error, subType: code, data: "" }); }
 }
 
-function memoryStorage(saved?: SteamDownloadSession): SteamSessionStorage & { username?: string; sessions: Map<string, SteamDownloadSession> } {
+function memoryStorage(saved?: SteamDownloadSession): SteamSessionStorage & { username?: string; secure: boolean; sessions: Map<string, SteamDownloadSession> } {
     const sessions = new Map<string, SteamDownloadSession>(saved ? [[saved.username.toLowerCase(), saved]] : []);
     const storage = {
         username: saved?.username,
+        secure: true,
         sessions,
         loadUsername: async () => storage.username,
         saveUsername: async (username: string) => { storage.username = username; },
         loadSession: async (username?: string) => sessions.get(username?.toLowerCase()),
         saveSession: async (session: SteamDownloadSession) => { sessions.set(session.username.toLowerCase(), session); },
         clear: async () => { storage.username = undefined; sessions.clear(); },
+        canSave: (): boolean => storage.secure,
     };
     return storage;
 }
@@ -77,7 +79,7 @@ describe("Steam download module", () => {
         await flush();
 
         expect(processes).toHaveLength(1);
-        expect(processes[0].options).toEqual({ directory: "/versions/1.40.0", manifest: version.BSManifest, username: "Account", refreshToken: "token" });
+        expect(processes[0].options).toEqual({ directory: "/versions/1.40.0", manifest: version.BSManifest, username: "Account", refreshToken: "token", remember: true });
         expect(processes[0].onSession).toBeDefined();
 
         processes[0].info(DepotDownloaderInfoEvent.Progress, "50,5");
@@ -100,6 +102,7 @@ describe("Steam download module", () => {
 
         expect(processes).toHaveLength(1);
         expect(processes[0].options.qr).toBe(true);
+        expect(processes[0].options.remember).toBe(false);
         expect(processes[0].onSession).toBeUndefined();
 
         processes[0].info(DepotDownloaderInfoEvent.QRCode, "https://s.team/q/1");
@@ -127,7 +130,7 @@ describe("Steam download module", () => {
 
         expect(processes[0].stopped).toBe(true);
         expect(processes).toHaveLength(2);
-        expect(processes[1].options).toMatchObject({ username: "account", password: "secret" });
+        expect(processes[1].options).toMatchObject({ username: "account", password: "secret", remember: true });
         expect(processes[1].options.qr).toBeUndefined();
 
         processes[1].info(DepotDownloaderInfoEvent.Guard);
@@ -152,6 +155,18 @@ describe("Steam download module", () => {
         await flush();
         downloader.respond("download-1", { type: "Password", username: "account", password: "secret", stay: false });
         await flush();
+        expect(processes[1].onSession).toBeUndefined();
+        expect(processes[1].options.remember).toBe(false);
+    });
+
+    it("does not ask for a lasting session that secure storage could not keep", async () => {
+        const { downloader, processes, storage, start } = setup();
+        storage.secure = false;
+        start();
+        await flush();
+        downloader.respond("download-1", { type: "Password", username: "account", password: "secret", stay: true });
+        await flush();
+        expect(processes[1].options.remember).toBe(false);
         expect(processes[1].onSession).toBeUndefined();
     });
 

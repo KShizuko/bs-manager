@@ -2,6 +2,10 @@ use crate::transfer::CancelToken;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::sync::mpsc;
 
 pub const VERSION: u8 = 1;
@@ -28,6 +32,10 @@ pub struct Options {
     pub refresh_token: Option<String>,
     #[serde(default)]
     pub qr: bool,
+    /// Keep the Steam session for later downloads. Missing means no, so a host that does not ask
+    /// never receives a long-lived token.
+    #[serde(default)]
+    pub remember: bool,
 }
 
 impl Options {
@@ -53,20 +61,63 @@ struct Event<'a, T: Serialize> {
     data: T,
 }
 
+/// A failed write no longer exits on the spot: the process first has to revoke a session nobody
+/// else holds, and its workers must stop cleanly. It cancels the run instead, later lines are
+/// dropped, and main exits with failure once that work is done.
+struct Output {
+    lost: AtomicBool,
+    on_lost: OnceLock<CancelToken>,
+}
+
+impl Output {
+    const fn new() -> Self {
+        Self {
+            lost: AtomicBool::new(false),
+            on_lost: OnceLock::new(),
+        }
+    }
+
+    fn write(&self, out: &mut impl Write, line: Option<Vec<u8>>) {
+        if self.lost.load(Ordering::Acquire) {
+            return;
+        }
+        let written = match line {
+            Some(line) => out.write_all(&line).is_ok() && out.flush().is_ok(),
+            None => false,
+        };
+        if !written {
+            self.lost.store(true, Ordering::Release);
+            if let Some(cancel) = self.on_lost.get() {
+                cancel.cancel();
+            }
+        }
+    }
+}
+
+static OUTPUT: Output = Output::new();
+
+/// Registers the run to cancel when the host stops reading.
+pub fn cancel_on_output_lost(cancel: CancelToken) {
+    let _ = OUTPUT.on_lost.set(cancel);
+}
+
+/// True once a line could not be written; nothing written since has reached the host.
+pub fn output_lost() -> bool {
+    OUTPUT.lost.load(Ordering::Acquire)
+}
+
 pub fn emit(kind: &str, sub_type: &str, data: impl Serialize) {
-    let mut out = std::io::stdout().lock();
     let event = Event {
         version: VERSION,
         kind,
         sub_type,
         data,
     };
-    if serde_json::to_writer(&mut out, &event).is_err()
-        || out.write_all(b"\n").is_err()
-        || out.flush().is_err()
-    {
-        std::process::exit(1);
-    }
+    let line = serde_json::to_vec(&event).ok().map(|mut line| {
+        line.push(b'\n');
+        line
+    });
+    OUTPUT.write(&mut std::io::stdout().lock(), line);
 }
 
 pub fn input(cancel: CancelToken) -> mpsc::Receiver<Command> {
@@ -104,6 +155,46 @@ pub fn input(cancel: CancelToken) -> mpsc::Receiver<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Pipe {
+        broken: bool,
+        writes: usize,
+    }
+
+    impl Write for Pipe {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.writes += 1;
+            if self.broken {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            } else {
+                Ok(buf.len())
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_lost_host_cancels_the_run_and_later_lines_are_dropped() {
+        let output = Output::new();
+        let cancel = CancelToken::new();
+        let _ = output.on_lost.set(cancel.clone());
+        let mut pipe = Pipe {
+            broken: false,
+            writes: 0,
+        };
+        output.write(&mut pipe, Some(b"first\n".to_vec()));
+        assert!(!output.lost.load(Ordering::Acquire) && !cancel.is_cancelled());
+        pipe.broken = true;
+        output.write(&mut pipe, Some(b"token\n".to_vec()));
+        assert!(output.lost.load(Ordering::Acquire) && cancel.is_cancelled());
+        let writes = pipe.writes;
+        pipe.broken = false;
+        output.write(&mut pipe, Some(b"later\n".to_vec()));
+        assert_eq!(pipe.writes, writes);
+    }
+
     #[test]
     fn manifest_ids_are_lossless_strings_and_commands_are_strict() {
         let command: Command = serde_json::from_str(r#"{"command":"start","version":1,"options":{"app":620980,"depot":620981,"manifest":"18446744073709551615","directory":"/tmp/game"}}"#).unwrap();
@@ -111,6 +202,13 @@ mod tests {
             panic!()
         };
         assert_eq!(options.manifest.parse::<u64>().unwrap(), u64::MAX);
+        assert!(!options.remember);
+        assert!(
+            serde_json::from_str::<Command>(
+                r#"{"command":"start","version":1,"options":{"app":620980,"depot":620981,"manifest":"1","directory":"/tmp/game","remember":"yes"}}"#
+            )
+            .is_err()
+        );
         assert!(
             serde_json::from_str::<Command>(
                 r#"{"command":"input","value":"code","unexpected":true}"#

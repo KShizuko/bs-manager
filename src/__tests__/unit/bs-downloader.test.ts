@@ -101,6 +101,26 @@ describe("bs-downloader process adapter", () => {
         subscription.unsubscribe();
     });
 
+    it("passes the remember choice through stdin and forwards a failed revocation", () => {
+        const logger = { info: jest.fn(), warn: jest.fn() };
+        const next = jest.fn();
+        const subscription = new BsDownloader({ ...options, remember: false }, {}, logger).$events().subscribe({ next });
+        expect(JSON.parse(child.stdin.read().toString()).options.remember).toBe(false);
+        child.stdout.write(line("SessionRevocation", "", "Diagnostic"));
+        child.stdout.write(line("SessionRevocation", "ConnectionError", "Diagnostic"));
+        child.stdout.write(line("SessionRevocation", "15", "Diagnostic"));
+        child.stdout.write(line("SessionRevocation", "private-token", "Diagnostic"));
+        child.stdout.write(line("SessionRevocation", "123.private-token", "Diagnostic"));
+        child.stdout.write(line("SessionNotRevoked", "", "Warning"));
+        expect(logger.warn.mock.calls).toEqual([
+            ["bs-downloader could not revoke the Steam session:", "ConnectionError"],
+            ["bs-downloader could not revoke the Steam session:", "15"],
+        ]);
+        expect(JSON.stringify([logger.info.mock.calls, logger.warn.mock.calls])).not.toContain("private-token");
+        expect(next.mock.calls.map(([event]) => event.subType)).toEqual(["Start", "SessionNotRevoked"]);
+        subscription.unsubscribe();
+    });
+
     it("logs only known diagnostic stages and validated CDN details", () => {
         const logger = { info: jest.fn(), warn: jest.fn() };
         const next = jest.fn();

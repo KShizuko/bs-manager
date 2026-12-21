@@ -192,6 +192,7 @@ impl SteamConnection {
         account_name: &str,
         steam_id: u64,
         refresh_token: &str,
+        remember: bool,
     ) -> Result<(), CmError> {
         if self.logged_on || account_name.is_empty() || steam_id == 0 || refresh_token.is_empty() {
             return Err(CmError::Protocol("backend.steam.cm.invalidSession".into()));
@@ -211,7 +212,9 @@ impl SteamConnection {
                 package_version: 1771,
                 language: "english".into(),
                 os_type: crate::os_type(),
-                remember_password: true,
+                // CMsgClientLogon.should_remember_password; SteamKit sets it exactly when the
+                // auth session is persistent.
+                remember_password: remember,
                 account_name: account_name.into(),
                 machine_name: "BSManager".into(),
                 supports_rate_limit: true,

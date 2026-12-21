@@ -64,12 +64,14 @@ fn tokens_are_routed_only_to_the_authenticated_steam_id() {
     let response = wire::PollResponse {
         account_name: "fixture-user".into(),
         refresh_token: token(TEST_STEAM_ID),
+        access_token: "fixture-access".into(),
         ..Default::default()
     };
     let tokens = apply_poll_response(&mut session, response)
         .unwrap()
         .unwrap();
     assert_eq!(tokens.steam_id, TEST_STEAM_ID);
+    assert_eq!(tokens.access_token, "fixture-access");
     assert!(session.completed);
     assert_eq!(session.request_id, [0, 0, 0]);
     assert!(session.challenge_url().is_none());
@@ -359,7 +361,7 @@ async fn credentials_encrypt_password_then_handle_guard_retry_and_completion() {
     ];
     let (client, server) = test_server(replies);
     let mut session = client
-        .begin_credentials(" fixture-user ", " test password ")
+        .begin_credentials(" fixture-user ", " test password ", false)
         .await
         .unwrap();
     assert_eq!(
@@ -397,6 +399,9 @@ async fn credentials_encrypt_password_then_handle_guard_retry_and_completion() {
         wire::BeginCredentialsRequest::decode(requests[1].payload.as_slice()).unwrap();
     assert_eq!(credentials.encryption_timestamp, 123_456);
     assert_eq!(credentials.device.unwrap().platform, 1);
+    // Some(0) decodes only if Ephemeral is on the wire; an absent field means Persistent to Steam.
+    assert_eq!(credentials.persistence, Some(0));
+    assert!(!credentials.remember_login);
     let encrypted = general_purpose::STANDARD
         .decode(credentials.encrypted_password)
         .unwrap();
@@ -426,6 +431,108 @@ async fn http_missing_result_and_oversized_response_are_rejected() {
     assert!(matches!(client.begin_qr().await, Err(AuthError::Protocol)));
     assert!(matches!(client.begin_qr().await, Err(AuthError::Protocol)));
     server.join().unwrap();
+}
+
+#[test]
+fn session_persistence_and_revoke_action_are_always_on_the_wire() {
+    let ephemeral = wire::BeginCredentialsRequest {
+        persistence: Some(PERSISTENCE_EPHEMERAL),
+        ..Default::default()
+    };
+    assert_eq!(ephemeral.encode_to_vec(), [0x38, 0x00]);
+    let revoke = wire::TokenRevokeRequest {
+        token: "t".into(),
+        revoke_action: Some(REVOKE_PERMANENT),
+    };
+    assert_eq!(revoke.encode_to_vec(), [0x0a, 0x01, b't', 0x10, 0x01]);
+}
+
+#[test]
+fn an_oversized_access_token_is_dropped_without_failing_the_login() {
+    let mut session = session();
+    let response = wire::PollResponse {
+        account_name: "fixture-user".into(),
+        refresh_token: token(TEST_STEAM_ID),
+        access_token: "a".repeat(MAX_TOKEN_BYTES + 1),
+        ..Default::default()
+    };
+    let tokens = apply_poll_response(&mut session, response)
+        .unwrap()
+        .unwrap();
+    assert!(tokens.access_token.is_empty());
+    assert!(
+        AuthTokens::restore("fixture-user".into(), token(TEST_STEAM_ID))
+            .unwrap()
+            .access_token
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn remembered_credential_login_requests_a_persistent_session() {
+    let key = RsaPrivateKey::new(&mut OsRng, 2048)
+        .unwrap()
+        .to_public_key();
+    let (client, server) = test_server(vec![
+        Reply::protobuf(wire::PasswordKeyResponse {
+            modulus: key.n().to_str_radix(16),
+            exponent: key.e().to_str_radix(16),
+            timestamp: 123_456,
+        }),
+        Reply::protobuf(wire::BeginCredentialsResponse {
+            client_id: 99,
+            request_id: vec![1, 2, 3],
+            steam_id: TEST_STEAM_ID,
+            interval: 5.0,
+            confirmations: confirmations(),
+            ..Default::default()
+        }),
+    ]);
+    client
+        .begin_credentials("fixture-user", "fixture-password", true)
+        .await
+        .unwrap();
+    let requests = server.join().unwrap();
+    let credentials =
+        wire::BeginCredentialsRequest::decode(requests[1].payload.as_slice()).unwrap();
+    assert_eq!(credentials.persistence, Some(PERSISTENCE_PERSISTENT));
+    assert!(credentials.remember_login);
+}
+
+#[tokio::test]
+async fn revocation_sends_the_refresh_token_and_reports_failure() {
+    let (client, server) = test_server(vec![
+        Reply::protobuf(wire::TokenRevokeResponse {}),
+        Reply::protobuf(wire::TokenRevokeResponse {}),
+        Reply {
+            result: Some(15),
+            body: vec![],
+            advertised_length: None,
+        },
+    ]);
+    client
+        .revoke("fixture-refresh", "fixture-access")
+        .await
+        .unwrap();
+    client.revoke("fixture-refresh", "").await.unwrap();
+    assert_eq!(
+        client.revoke("fixture-refresh", "fixture-access").await,
+        Err(AuthError::Steam { result: 15 })
+    );
+    let requests = server.join().unwrap();
+    assert!(requests[0].first_line.starts_with(
+        "POST /IAuthenticationService/RevokeToken/v1/?access_token=fixture-access "
+    ));
+    assert!(
+        requests[1]
+            .first_line
+            .starts_with("POST /IAuthenticationService/RevokeToken/v1/ ")
+    );
+    for request in &requests {
+        let revoke = wire::TokenRevokeRequest::decode(request.payload.as_slice()).unwrap();
+        assert_eq!(revoke.token, "fixture-refresh");
+        assert_eq!(revoke.revoke_action, Some(REVOKE_PERMANENT));
+    }
 }
 
 #[tokio::test]

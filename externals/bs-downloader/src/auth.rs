@@ -14,6 +14,15 @@ use thiserror::Error;
 const AUTH_API: &str = "https://api.steampowered.com/IAuthenticationService";
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
 const MAX_TOKEN_BYTES: usize = 32_768;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+// Connection included, so a revocation after a cancel fits in the host's five-second kill window.
+const REVOKE_TIMEOUT: Duration = Duration::from_secs(4);
+// ESessionPersistence (enums.proto).
+const PERSISTENCE_EPHEMERAL: i32 = 0;
+const PERSISTENCE_PERSISTENT: i32 = 1;
+// EAuthTokenRevokeAction (steammessages_auth.steamclient.proto). Permanent ends the token for
+// good, whatever persistence the approving device chose for a QR login.
+const REVOKE_PERMANENT: i32 = 1;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AuthError {
@@ -99,6 +108,8 @@ pub struct AuthTokens {
     pub account_name: String,
     pub steam_id: u64,
     pub refresh_token: String,
+    /// Empty when restored from a saved session; used only to revoke a fresh login.
+    pub access_token: String,
 }
 
 impl AuthTokens {
@@ -111,6 +122,7 @@ impl AuthTokens {
             account_name,
             steam_id,
             refresh_token,
+            access_token: String::new(),
         })
     }
 }
@@ -183,6 +195,7 @@ impl AuthClient {
         &self,
         account_name: &str,
         password: &str,
+        remember: bool,
     ) -> Result<AuthSession, AuthError> {
         let account_name = account_name.trim();
         if account_name.is_empty()
@@ -211,8 +224,12 @@ impl AuthClient {
                     account_name: account_name.into(),
                     encrypted_password,
                     encryption_timestamp: key.timestamp,
-                    remember_login: true,
-                    persistence: 1,
+                    remember_login: remember,
+                    persistence: Some(if remember {
+                        PERSISTENCE_PERSISTENT
+                    } else {
+                        PERSISTENCE_EPHEMERAL
+                    }),
                     website: "Client".into(),
                     device: Some(device_details()),
                 },
@@ -285,12 +302,55 @@ impl AuthClient {
         apply_poll_response(session, response)
     }
 
+    /// Ends a session this process signed in, so a download the user did not ask to remember
+    /// leaves no usable session on the account.
+    pub async fn revoke(&self, refresh_token: &str, access_token: &str) -> Result<(), AuthError> {
+        let _: wire::TokenRevokeResponse = self
+            .call_with_token(
+                Method::POST,
+                "RevokeToken",
+                &wire::TokenRevokeRequest {
+                    token: refresh_token.into(),
+                    revoke_action: Some(REVOKE_PERMANENT),
+                },
+                false,
+                Some(access_token).filter(|token| !token.is_empty()),
+                REVOKE_TIMEOUT,
+            )
+            .await?;
+        Ok(())
+    }
+
     async fn call<Request, Response>(
         &self,
         method: Method,
         operation: &'static str,
         input: &Request,
         accept_duplicate: bool,
+    ) -> Result<Response, AuthError>
+    where
+        Request: Message,
+        Response: Message + Default,
+    {
+        self.call_with_token(
+            method,
+            operation,
+            input,
+            accept_duplicate,
+            None,
+            REQUEST_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn call_with_token<Request, Response>(
+        &self,
+        method: Method,
+        operation: &'static str,
+        input: &Request,
+        accept_duplicate: bool,
+        access_token: Option<&str>,
+        timeout: Duration,
     ) -> Result<Response, AuthError>
     where
         Request: Message,
@@ -306,7 +366,15 @@ impl AuthClient {
         let request = self
             .http
             .request(method.clone(), format!("{}/{operation}/v1/", self.endpoint))
-            .timeout(Duration::from_secs(30));
+            .timeout(timeout);
+        // Only RevokeToken sends it. The WebAPI accepts the access token in the query, as
+        // node-steam-session's WebApiTransport sends it; without one, revocation is tried with
+        // the refresh token alone, best effort. The URL goes only to AUTH_API over TLS, and
+        // request errors are mapped to codes without it.
+        let request = match access_token {
+            Some(token) => request.query(&[("access_token", token)]),
+            None => request,
+        };
         let request = if method == Method::GET {
             request.query(&fields)
         } else {
@@ -486,9 +554,16 @@ fn apply_poll_response(
     session.completed = true;
     session.request_id.fill(0);
     session.challenge_url = None;
+    // An unusable access token only means RevokeToken is sent without one.
+    let access_token = if response.access_token.len() <= MAX_TOKEN_BYTES {
+        response.access_token
+    } else {
+        String::new()
+    };
     Ok(Some(AuthTokens {
         account_name: response.account_name,
         steam_id,
         refresh_token: response.refresh_token,
+        access_token,
     }))
 }

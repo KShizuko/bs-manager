@@ -1,5 +1,5 @@
-import { BehaviorSubject, ReplaySubject, Subject, lastValueFrom, noop } from "rxjs";
-import { take, throttleTime } from "rxjs/operators";
+import { BehaviorSubject, ReplaySubject, Subject, lastValueFrom, merge, noop } from "rxjs";
+import { filter, take, throttleTime } from "rxjs/operators";
 import { BSVersion } from "shared/bs-version.interface";
 import { IpcService } from "../ipc.service";
 import { ModalExitCode, ModalService } from "../modale.service";
@@ -90,7 +90,12 @@ export class SteamDownloaderService implements DownloaderServiceInterface {
             let guardPromptOpened = false;
             let mobilePromptOpened = false;
 
-            const warningsSub = warnings$.pipe(throttleTime(10_000)).subscribe(code => {
+            // A session left on the user's account is shown even right after another warning.
+            const isSessionWarning = (code: DepotDownloaderWarningEvent) => code === DepotDownloaderWarningEvent.SessionNotRevoked;
+            const warningsSub = merge(
+                warnings$.pipe(filter(code => !isSessionWarning(code)), throttleTime(10_000)),
+                warnings$.pipe(filter(isSessionWarning)),
+            ).subscribe(code => {
                 this.notificationService.notifyWarning({title: "notifications.types.warning", desc: `notifications.bs-download.steam-download.warnings.msg.${code}`});
             });
 

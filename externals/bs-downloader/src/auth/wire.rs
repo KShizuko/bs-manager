@@ -62,8 +62,9 @@ pub(super) struct BeginCredentialsRequest {
     pub encryption_timestamp: u64,
     #[prost(bool, tag = "5")]
     pub remember_login: bool,
-    #[prost(int32, tag = "7")]
-    pub persistence: i32,
+    // Optional so Ephemeral (0) is sent: Steam reads an absent field as Persistent.
+    #[prost(int32, optional, tag = "7")]
+    pub persistence: Option<i32>,
     #[prost(string, tag = "8")]
     pub website: String,
     #[prost(message, optional, tag = "9")]
@@ -120,8 +121,21 @@ pub(super) struct PollResponse {
     pub new_challenge_url: String,
     #[prost(string, tag = "3")]
     pub refresh_token: String,
+    #[prost(string, tag = "4")]
+    pub access_token: String,
     #[prost(string, tag = "6")]
     pub account_name: String,
     #[prost(string, tag = "8")]
     pub agreement_url: String,
 }
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct TokenRevokeRequest {
+    #[prost(string, tag = "1")]
+    pub token: String,
+    #[prost(int32, optional, tag = "2")]
+    pub revoke_action: Option<i32>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct TokenRevokeResponse {}

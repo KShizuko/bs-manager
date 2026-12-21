@@ -54,5 +54,6 @@ export enum DepotDownloaderErrorEvent {
 export enum DepotDownloaderWarningEvent {
     ManifestChecksum = "ManifestChecksum",
     ConnectionTimeout = "ConnectionTimeout",
+    SessionNotRevoked = "SessionNotRevoked",
     Unknown = "Unknown",
 }

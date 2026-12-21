@@ -18,11 +18,16 @@ pub async fn run(
     mut options: Options,
     input: &mut mpsc::Receiver<Command>,
     cancel: &CancelToken,
+    session: &PendingSession,
 ) -> Result<()> {
     let manifest = options.manifest_id()?;
     let http = crate::network::client().map_err(|_| "ConnectionError")?;
+    let handling = token_handling(&options);
     emit("Diagnostic", "Authentication", "");
     let tokens = authenticate(&mut options, http.clone(), input).await?;
+    if handling.hold {
+        session.hold(AuthClient::new(http.clone()), &tokens);
+    }
     options.password.clear();
     let content = ContentClient::new(http.clone());
     let mut last_error = "ConnectionError";
@@ -35,9 +40,12 @@ pub async fn run(
         emit("Diagnostic", "SteamConnection", round + 1);
         let result = async {
             let mut cm = SteamConnection::connect(http.clone()).await.map_err(cm_error)?;
-            cm.log_on(&tokens.account_name, tokens.steam_id, &tokens.refresh_token).await.map_err(cm_error)?;
+            cm.log_on(&tokens.account_name, tokens.steam_id, &tokens.refresh_token, options.remember).await.map_err(cm_error)?;
             if !announced {
-                emit("Session", "Authenticated", serde_json::json!({ "username": tokens.account_name, "refreshToken": tokens.refresh_token }));
+                if handling.announce {
+                    emit("Session", "Authenticated", serde_json::json!({ "username": tokens.account_name, "refreshToken": tokens.refresh_token }));
+                    hand_over(session, !crate::protocol::output_lost());
+                }
                 emit("Info", "SteamID", tokens.steam_id.to_string());
                 announced = true;
             }
@@ -89,6 +97,102 @@ pub async fn run(
     Err(last_error)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct TokenHandling {
+    /// The token goes to the host, which happens only when the host asked to remember it.
+    announce: bool,
+    /// The run holds the token until the host has it, and revokes it if that never happens.
+    /// A token the host supplied is the host's to keep, so it is never held or revoked here.
+    hold: bool,
+}
+
+fn token_handling(options: &Options) -> TokenHandling {
+    TokenHandling {
+        announce: options.remember,
+        hold: options.refresh_token.is_none(),
+    }
+}
+
+/// The host holds the token only once the line carrying it was written. Otherwise it stays
+/// held and is revoked, rather than left as a persistent session that nobody holds.
+fn hand_over(session: &PendingSession, written: bool) {
+    if written {
+        session.release();
+    }
+}
+
+struct HeldToken {
+    client: AuthClient,
+    refresh_token: String,
+    access_token: String,
+}
+
+/// A Steam session this process signed in that nobody else holds yet. It lives outside `run`
+/// so that main can revoke it on success, failure and cancellation alike: a session the user
+/// did not ask to remember, or a remembered one that never reached the host, must not outlive
+/// the process.
+#[derive(Default)]
+pub struct PendingSession(Mutex<Option<HeldToken>>);
+
+pub enum Revocation {
+    NotNeeded,
+    Revoked,
+    /// A non-secret code: the EResult number, or the mapped error code.
+    Failed(String),
+}
+
+impl PendingSession {
+    fn hold(&self, client: AuthClient, tokens: &AuthTokens) {
+        *self.lock() = Some(HeldToken {
+            client,
+            refresh_token: tokens.refresh_token.clone(),
+            access_token: tokens.access_token.clone(),
+        });
+    }
+
+    /// Called once Session/Authenticated has handed the token to the host.
+    fn release(&self) {
+        self.lock().take();
+    }
+
+    /// Network only. It writes nothing, because writing to a host that has gone away ends the
+    /// process; the caller reports the outcome once its other shutdown work is done.
+    pub async fn revoke(&self) -> Revocation {
+        let Some(held) = self.lock().take() else {
+            return Revocation::NotNeeded;
+        };
+        match held
+            .client
+            .revoke(&held.refresh_token, &held.access_token)
+            .await
+        {
+            Ok(()) => Revocation::Revoked,
+            Err(AuthError::Steam { result }) => Revocation::Failed(result.to_string()),
+            Err(error) => Revocation::Failed(auth_error(error).to_owned()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<HeldToken>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Revocation {
+    /// Best effort: a failure becomes a warning and never changes the download's result.
+    pub fn report(self) {
+        match self {
+            Self::NotNeeded => {}
+            Self::Revoked => emit("Diagnostic", "SessionRevocation", ""),
+            Self::Failed(code) => {
+                emit("Diagnostic", "SessionRevocation", code);
+                emit("Warning", "SessionNotRevoked", "");
+            }
+        }
+    }
+}
+
 /// Serializes token requests over the download's CM while CDN requests run concurrently.
 struct DepotAuthorization {
     cm: AsyncMutex<SteamConnection>,
@@ -132,8 +236,13 @@ async fn download(
     progress: &Arc<Mutex<ProgressDisplay>>,
 ) -> std::result::Result<(), ContentError> {
     let display = Arc::clone(progress);
+    let stopped = cancel.clone();
     content
         .download_depot(plan, cancel, move |progress| {
+            // Disk workers report until they wind down; a cancelled run has no one to tell.
+            if stopped.is_cancelled() {
+                return;
+            }
             let subtype = if progress.phase == DownloadPhase::Verifying {
                 "Validated"
             } else {
@@ -229,7 +338,7 @@ pub(crate) async fn authenticate_with_client(
             return Err("InvalidCredentials");
         }
         client
-            .begin_credentials(&options.username, &options.password)
+            .begin_credentials(&options.username, &options.password, options.remember)
             .await
     }
     .map_err(auth_error)?;
@@ -364,5 +473,49 @@ mod progress_tests {
         assert_eq!(display.update("Progress", 20.0), None);
         assert_eq!(display.update("Progress", 43.0), Some(43.0));
         assert_eq!(display.update("Validated", 0.0), Some(0.0));
+    }
+
+    #[test]
+    fn only_a_remembered_session_leaves_the_process_and_every_fresh_one_is_held() {
+        use serde_json::json;
+        let handling = |announce, hold| TokenHandling { announce, hold };
+        for (extra, expected) in [
+            (json!({ "qr": true }), handling(false, true)),
+            (json!({ "qr": true, "remember": false }), handling(false, true)),
+            (json!({ "username": "u", "password": "p" }), handling(false, true)),
+            (json!({ "username": "u", "password": "p", "remember": true }), handling(true, true)),
+            (json!({ "username": "u", "refreshToken": "t", "remember": true }), handling(true, false)),
+            (json!({ "username": "u", "refreshToken": "t" }), handling(false, false)),
+        ] {
+            let mut value = json!({
+                "app": 620980, "depot": 620981, "manifest": "1", "directory": "/tmp/game",
+            });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let options: Options = serde_json::from_value(value).unwrap();
+            assert_eq!(token_handling(&options), expected, "{extra}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_handed_to_the_host_is_not_revoked() {
+        let tokens = AuthTokens {
+            account_name: "fixture-user".into(),
+            steam_id: 76_561_197_960_265_729,
+            refresh_token: "fixture-refresh".into(),
+            access_token: "fixture-access".into(),
+        };
+        let session = PendingSession::default();
+        assert!(matches!(session.revoke().await, Revocation::NotNeeded));
+        // Building a client opens no connection; with the token released, none is ever made.
+        session.hold(AuthClient::new(crate::network::client().unwrap()), &tokens);
+        assert!(session.lock().is_some());
+        hand_over(&session, false);
+        assert!(session.lock().is_some(), "an unwritten announcement must leave it to be revoked");
+        hand_over(&session, true);
+        assert!(session.lock().is_none());
+        assert!(matches!(session.revoke().await, Revocation::NotNeeded));
     }
 }

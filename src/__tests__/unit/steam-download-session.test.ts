@@ -1,22 +1,23 @@
 import { mkdtemp, readFile, readdir, rm } from "fs/promises";
 import os from "os";
 import path from "path";
-import { clearSteamDownloadSessions, loadSteamDownloadSession, loadSteamUsername, saveSteamDownloadSession, saveSteamUsername } from "main/services/bs-version-download/steam-download-session";
+import { clearSteamDownloadSessions, loadSteamDownloadSession, loadSteamUsername, saveSteamDownloadSession, saveSteamUsername, steamSessionStorage } from "main/services/bs-version-download/steam-download-session";
 
 let mockDirectory: string;
 const mockAvailable = jest.fn(() => true);
+const mockBackend = jest.fn(() => "gnome_libsecret");
 jest.mock("electron", () => ({
     app: { getPath: () => mockDirectory },
     safeStorage: {
         isEncryptionAvailable: () => mockAvailable(),
-        getSelectedStorageBackend: () => "gnome_libsecret",
+        getSelectedStorageBackend: () => mockBackend(),
         encryptString: (value: string) => Buffer.from(value).map(byte => byte ^ 0x55),
         decryptString: (value: Buffer) => value.map(byte => byte ^ 0x55).toString(),
     },
 }));
 
 describe("remembered Steam downloader sessions", () => {
-    beforeEach(async () => { mockDirectory = await mkdtemp(path.join(os.tmpdir(), "bs-session-test-")); mockAvailable.mockReturnValue(true); });
+    beforeEach(async () => { mockDirectory = await mkdtemp(path.join(os.tmpdir(), "bs-session-test-")); mockAvailable.mockReturnValue(true); mockBackend.mockReturnValue("gnome_libsecret"); });
     afterEach(async () => { await rm(mockDirectory, { recursive: true, force: true }); });
 
     it("stores encrypted tokens atomically and finds accounts regardless of case", async () => {
@@ -51,5 +52,14 @@ describe("remembered Steam downloader sessions", () => {
         expect(await loadSteamDownloadSession("Other")).toBeUndefined();
         expect(await readdir(mockDirectory)).toEqual([]);
         await expect(clearSteamDownloadSessions()).resolves.toBeUndefined();
+    });
+
+    it("reports whether a token could be saved securely", () => {
+        expect(steamSessionStorage.canSave()).toBe(true);
+        mockAvailable.mockReturnValue(false);
+        expect(steamSessionStorage.canSave()).toBe(false);
+        mockAvailable.mockReturnValue(true);
+        mockBackend.mockReturnValue("basic_text");
+        expect(steamSessionStorage.canSave()).toBe(process.platform !== "linux");
     });
 });
