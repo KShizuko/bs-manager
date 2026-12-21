@@ -1,0 +1,114 @@
+# Re-resolves bs-downloader's Cargo.lock for the crate updates listed in .github/cargo-update.txt
+# and uploads the result for review. It only resolves versions: nothing is built and no crate code
+# (build scripts, proc macros) runs. Nothing is committed or published here; the new lockfile is
+# committed only after every changed crate has been checked against its source.
+#
+# Triggered by a push that changes the request file, because workflow_dispatch only offers a run
+# for workflows on the default branch, and this one is needed on the work branch.
+name: cargo-update
+
+on:
+  push:
+    branches: ['**']
+    paths: ['.github/cargo-update.txt', '.github/workflows/cargo-update.yml']
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Check out the pushed commit
+        run: |
+          git init -q repo
+          git -C repo remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git -C repo fetch -q --depth 1 origin "$GITHUB_SHA"
+          git -C repo checkout -q FETCH_HEAD
+
+      # The same pinned toolchain and checks as ci.yml, so the resolver matches the one that later
+      # builds the lockfile with --locked.
+      - name: Install the pinned Rust toolchain
+        run: |
+          source repo/.github/toolchains.env
+          mkdir -p "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          file="${RUST_TARBALL_URL##*/}"
+          curl -fsS --proto '=https' --retry 3 -o "$file" "$RUST_TARBALL_URL"
+          echo "$RUST_TARBALL_SHA256  $file" | sha256sum -c -
+          tar -xJf "$file"
+          "./${file%.tar.xz}/install.sh" --prefix="$RUNNER_TEMP/rust" --without=rust-docs --disable-ldconfig
+          echo "$RUNNER_TEMP/rust/bin" >> "$GITHUB_PATH"
+          # A fresh cargo home, and no .cargo/config in bs-downloader's folder or any parent (cargo reads
+          # them from its working directory upwards): one could replace the registry or patch crates.
+          echo "CARGO_HOME=$RUNNER_TEMP/cargo-home" >> "$GITHUB_ENV"
+          dir=$GITHUB_WORKSPACE/repo/externals/bs-downloader
+          while :; do
+            for c in "$dir/.cargo/config" "$dir/.cargo/config.toml"; do
+              [ ! -e "$c" ] || { echo "::error::cargo would read $c"; exit 1; }
+            done
+            [ "$dir" = / ] && break
+            dir=$(dirname "$dir")
+          done
+
+      - name: Apply the requested updates
+        working-directory: repo/externals/bs-downloader
+        run: |
+          source "$GITHUB_WORKSPACE/repo/.github/toolchains.env"
+          [ "$(command -v cargo)" = "$RUNNER_TEMP/rust/bin/cargo" ]
+          rustc --version | grep -F "rustc $RUST_VERSION ($RUST_COMMIT"
+          cp Cargo.lock "$RUNNER_TEMP/Cargo.lock.before"
+          # Strict line format, so a line can only name a crate and an exact version. The file is read
+          # on fd 3 so nothing in the loop can consume it, and a last line without a newline still counts.
+          while IFS= read -r line <&3 || [ -n "$line" ]; do
+            case $line in ''|'#'*) continue ;; esac
+            [[ $line =~ ^([a-z0-9_-]+)\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]] ||
+              { echo "::error::bad line in cargo-update.txt: $line"; exit 1; }
+            name=${BASH_REMATCH[1]} want=${BASH_REMATCH[2]}
+            # A stale request left in the file must not quietly downgrade a crate that has moved on.
+            have=$(awk -v n="\"$name\"" '$1=="name" && $3==n {getline; gsub(/"/, "", $3); print $3}' Cargo.lock)
+            if [ -n "$have" ] && [ "$(printf '%s\n%s\n' "$have" "$want" | sort -V | head -1)" != "$have" ]; then
+              echo "::error::$name: requested $want is older than the locked $have"; exit 1
+            fi
+            cargo update -p "$name" --precise "$want"
+          done 3< "$GITHUB_WORKSPACE/repo/.github/cargo-update.txt"
+          # Only the crates.io registry may appear: no git or alternative-registry sources, and no
+          # source-less (path) packages other than bs-downloader itself.
+          bad=$(grep '^source = ' Cargo.lock | grep -vxF 'source = "registry+https://github.com/rust-lang/crates.io-index"' || true)
+          [ -z "$bad" ] || { echo "::error::unexpected sources: $bad"; exit 1; }
+          paths=$(awk '/^\[\[package\]\]/{if(n!="" && !s && n!="\"bs-downloader\"")print n; n=""; s=0} /^name = /{n=$3} /^source = /{s=1} END{if(n!="" && !s && n!="\"bs-downloader\"")print n}' Cargo.lock)
+          [ -z "$paths" ] || { echo "::error::path packages: $paths"; exit 1; }
+
+      - name: Summarize the changes
+        working-directory: repo/externals/bs-downloader
+        run: |
+          # name version checksum, one package per line, for a readable before/after comparison.
+          list() { awk '/^\[\[package\]\]/{if(n)print n" "v" "c; n=v=c=""} /^name = /{n=$3} /^version = /{v=$3} /^checksum = /{c=$3} END{if(n)print n" "v" "c}' "$1" | tr -d '"' | sort; }
+          list "$RUNNER_TEMP/Cargo.lock.before" > "$RUNNER_TEMP/before.txt"
+          list Cargo.lock > "$RUNNER_TEMP/after.txt"
+          # diff exits 1 when the lists differ; only 2 (trouble) is an error.
+          diff "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/after.txt" > "$RUNNER_TEMP/changes.txt" || [ $? -eq 1 ]
+          mkdir -p "$RUNNER_TEMP/out"
+          cp Cargo.lock "$RUNNER_TEMP/out/Cargo.lock"
+          cp "$RUNNER_TEMP/after.txt" "$RUNNER_TEMP/out/packages.txt"
+          {
+            echo '## Changed packages (- before, + after: name version checksum)'
+            echo '```'
+            grep '^[<>]' "$RUNNER_TEMP/changes.txt" | sed 's/^</-/; s/^>/+/' || true
+            echo '```'
+            echo '## New Cargo.lock'
+            echo '```'
+            (cd "$RUNNER_TEMP/out" && sha256sum Cargo.lock)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Public, like every artifact of this repository: it holds only the lockfile and its package list.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bs-downloader-cargo-lock
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 14
