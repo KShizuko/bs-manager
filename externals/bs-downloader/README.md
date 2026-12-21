@@ -19,7 +19,8 @@ committed.
 
 On Linux, build the downloader before the first `pnpm start` or `pnpm run build`
 and after Rust changes. The Linux binary remains generated per architecture;
-the CI workflows build it explicitly before packaging or running binary tests.
+this fork's CI (`.github/workflows/ci.yml`) builds it for arm64 before packaging or
+running binary tests.
 
 Windows uses the native Rust MSVC toolchain. Linux builds use musl for x86-64 or
 ARM64, with rustls and bundled certificate roots, avoiding dependencies on the

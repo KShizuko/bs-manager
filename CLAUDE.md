@@ -3,8 +3,9 @@
 BSManager (Electron + React, TypeScript), forked for the Steam Frame (ARM64 Linux). It downloads
 Beat Saber versions from Steam with the user's Steam login, so it handles credentials, and it
 installs mods, maps and the native ARM64 build (bs-arm64). This fork hardens it. The goal is
-releases built from source in CI with build-provenance attestations; that CI doesn't exist yet. It
-is a permanent fork and is never upstreamed.
+releases built from source in CI with build-provenance attestations. So far there is a build-only
+CI (`.github/workflows/ci.yml`); the release workflow is still to come. It is a permanent fork and
+is never upstreamed.
 
 ## Layout
 
@@ -44,8 +45,9 @@ New code must meet the model, and every change moves existing code towards it.
   - The token comes back over stdout and stays in the main process. It is stored only through
     `safeStorage`, never as plain text (`basic_text` is refused).
   - Neither ever goes to the renderer or a log.
-- CI (planned): workflows keep `permissions: {}`. Actions are pinned by full commit SHA. A job
-  that needs a permission declares only that one, with the reason in a comment.
+- CI: workflows keep `permissions: {}`. Actions are pinned by full commit SHA. A job that needs a
+  permission declares only that one, with the reason in a comment. Node and Rust are the exact,
+  checked versions in `.github/toolchains.env`, never the runner image's.
 
 ## Security rules for app code
 
@@ -61,11 +63,13 @@ New code must meet the model, and every change moves existing code towards it.
 
 ## Commands
 
-- No CI workflow exists yet (the inherited ones were
-  removed, and Actions is disabled). Until both change, nothing is tested: say so instead of
-  claiming a pass.
-- Planned CI commands: `pnpm install --frozen-lockfile`, `pnpm run lint`, `pnpm run test:unit`,
-  `cargo test --locked --manifest-path externals/bs-downloader/Cargo.toml`.
+- CI (`ci.yml`, on every branch push) is the test; don't rely on a local Node or Rust toolchain.
+  Actions stays off until every branch and tag carries only reviewed workflows
+  (`.claude/rules/workflows.md`). Until a CI run has passed, say so instead of claiming a pass.
+- CI runs, in order: `pnpm install --frozen-lockfile`;
+  `cargo test --locked --manifest-path externals/bs-downloader/Cargo.toml`;
+  `pnpm run build-rust-scripts`; `pnpm run lint`; `pnpm run build`; `pnpm run test:unit`; and
+  electron-builder for the arm64 AppImage.
 
 ## Conventions
 

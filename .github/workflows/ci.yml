@@ -1,0 +1,157 @@
+# Build-only CI for this fork: lint, unit tests, bs-downloader tests, and the arm64 AppImage for
+# the Steam Frame as a run artifact. Nothing is published and no job has token permissions.
+#
+# - The pushed commit is checked out with plain git, so no token is stored in the checkout.
+# - Node and Rust are exact, checked versions (.github/toolchains.env), not the runner image's.
+# - pnpm runs only through Corepack, which checks the `+sha512` pin in package.json.
+# - No caches: a poisoned cache would outlive the run that wrote it.
+# - The only action used is GitHub's upload-artifact, pinned by commit.
+name: ci
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      # aws-lc-sys (rustls' crypto) would otherwise link an AWS-LC found on the machine instead of
+      # the vendored, checksummed source.
+      AWS_LC_SYS_USE_SYSTEM: '0'
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+    steps:
+      - name: Check out the pushed commit
+        run: |
+          git init -q repo
+          git -C repo remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git -C repo fetch -q --depth 1 origin "$GITHUB_SHA"
+          git -C repo checkout -q FETCH_HEAD
+
+      - name: Install the pinned Node.js
+        run: |
+          source repo/.github/toolchains.env
+          tools="$RUNNER_TEMP/tools" && mkdir -p "$tools" && cd "$tools"
+          name="node-v$NODE_VERSION-linux-arm64.tar.xz"
+          base="https://nodejs.org/dist/v$NODE_VERSION"
+          curl -fsS --proto '=https' --retry 3 -o "$name" "$base/$name"
+          curl -fsS --proto '=https' --retry 3 -o SHASUMS256.txt.asc "$base/SHASUMS256.txt.asc"
+          # Only the signed text is used, and only a signature by a pinned release key counts.
+          export GNUPGHOME="$RUNNER_TEMP/gnupg-node"
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --quiet --import "$GITHUB_WORKSPACE/repo/.github/keys/node-release-keys.asc"
+          gpg --batch --status-file gpg-status.txt --output SHASUMS256.txt --decrypt SHASUMS256.txt.asc
+          # Strict on purpose: a signature by an expired or revoked releaser key fails, even with an
+          # unchanged pin. Refresh the keyring from nodejs/release-keys when that happens.
+          if ! grep -q '^\[GNUPG:\] VALIDSIG ' gpg-status.txt ||
+             grep -qE '^\[GNUPG:\] (BADSIG|ERRSIG|EXPKEYSIG|EXPSIG|REVKEYSIG)' gpg-status.txt; then
+            echo "::error::SHASUMS256.txt.asc has no valid signature by a pinned Node.js release key"
+            exit 1
+          fi
+          grep -F "  $name" SHASUMS256.txt | grep -E "^[0-9a-f]{64}  " | sha256sum -c -
+          tar -xJf "$name"
+          echo "$tools/node-v$NODE_VERSION-linux-arm64/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          source repo/.github/toolchains.env
+          cd "$RUNNER_TEMP/tools"
+          file="${RUST_TARBALL_URL##*/}"
+          curl -fsS --proto '=https' --retry 3 -o "$file" "$RUST_TARBALL_URL"
+          echo "$RUST_TARBALL_SHA256  $file" | sha256sum -c -
+          tar -xJf "$file"
+          "./${file%.tar.xz}/install.sh" --prefix="$RUNNER_TEMP/rust" --without=rust-docs --disable-ldconfig
+          echo "$RUNNER_TEMP/rust/bin" >> "$GITHUB_PATH"
+          # A fresh cargo home, so no preinstalled registry state or home config is used. Cargo also
+          # reads .cargo/config.toml in every parent of the checkout, and the checkout sits under
+          # $HOME, so a config left in the image's home must stop the build rather than apply.
+          echo "CARGO_HOME=$RUNNER_TEMP/cargo-home" >> "$GITHUB_ENV"
+          dir=$GITHUB_WORKSPACE
+          while :; do
+            for c in "$dir/.cargo/config" "$dir/.cargo/config.toml"; do
+              [ ! -e "$c" ] || { echo "::error::cargo would read $c"; exit 1; }
+            done
+            [ "$dir" = / ] && break
+            dir=$(dirname "$dir")
+          done
+
+      - name: Enable pnpm through Corepack
+        run: |
+          echo "COREPACK_HOME=$RUNNER_TEMP/corepack" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          COREPACK_HOME="$RUNNER_TEMP/corepack" corepack enable --install-directory "$RUNNER_TEMP/pnpm-bin" pnpm
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+
+      - name: Check the toolchains in use
+        working-directory: repo
+        run: |
+          source .github/toolchains.env
+          for tool in node corepack pnpm rustc cargo; do echo "$tool: $(command -v "$tool")"; done
+          [ "$(command -v node)" = "$RUNNER_TEMP/tools/node-v$NODE_VERSION-linux-arm64/bin/node" ]
+          [ "$(command -v pnpm)" = "$RUNNER_TEMP/pnpm-bin/pnpm" ]
+          [ "$(command -v cargo)" = "$RUNNER_TEMP/rust/bin/cargo" ]
+          [ "$(node --version)" = "v$NODE_VERSION" ]
+          rustc --version | grep -F "rustc $RUST_VERSION ($RUST_COMMIT"
+          # release/app is its own workspace root: electron-builder and its postinstall run pnpm there,
+          # and Corepack then checks release/app's pin, so both pins must be the same.
+          root=$(node -p "require('./package.json').packageManager")
+          app=$(node -p "require('./release/app/package.json').packageManager")
+          [ "$root" = "$app" ] && [[ $root == pnpm@*+sha512.* ]] ||
+            { echo "::error::package.json and release/app/package.json must carry the same hashed pnpm pin"; exit 1; }
+          # The first pnpm call makes Corepack download pnpm and check it against that hash.
+          [ "$(pnpm --version)" = "$(echo "$root" | sed -E 's/^pnpm@([^+]+)\+.*/\1/')" ]
+
+      - name: Install dependencies
+        working-directory: repo
+        run: pnpm install --frozen-lockfile
+
+      - name: Test and build bs-downloader
+        working-directory: repo
+        run: |
+          cargo test --locked --manifest-path externals/bs-downloader/Cargo.toml
+          pnpm run build-rust-scripts
+
+      - name: Lint
+        working-directory: repo
+        run: pnpm run lint
+
+      - name: Build and run the unit tests
+        working-directory: repo
+        run: |
+          pnpm run build
+          pnpm run test:unit
+
+      - name: Package the arm64 AppImage
+        working-directory: repo
+        run: |
+          # toolsets.appimage 1.0.3: the static type2 runtime, because the Frame has no FUSE 2 (its
+          # hash is built into electron-builder). electronDist: package the Electron that
+          # `install-electron` already checked against the lockfile's checksums, instead of a second
+          # download. publish.owner: the updater looks at this fork's releases, not Zagrios'.
+          pnpm exec electron-builder --config electron-builder.config.js --publish never \
+            --linux AppImage --arm64 -c.toolsets.appimage=1.0.3 \
+            -c.electronDist=node_modules/electron/dist "-c.publish.owner=$GITHUB_REPOSITORY_OWNER"
+          # Only regular files are uploaded (a symlink could point at runner files).
+          bad=$(find release/build -maxdepth 1 -name '*.AppImage' ! -type f)
+          [ -z "$bad" ] || { echo "::error::not regular files: $bad"; exit 1; }
+          { echo '## AppImage'; echo '```'; (cd release/build && sha256sum ./*.AppImage); echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Public, like every artifact of this repository: it holds only the app we built.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bsmanager-arm64-appimage
+          path: repo/release/build/*.AppImage
+          if-no-files-found: error
+          retention-days: 14
