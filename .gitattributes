@@ -18,3 +18,5 @@
 *.woff2 binary
 assets/scripts/* binary
 *.zip binary
+# Steam manifests are protobuf with CR/LF bytes in them; eol=lf would corrupt the test copy.
+*.manifest binary

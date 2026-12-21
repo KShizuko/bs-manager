@@ -9,10 +9,11 @@ use std::{
 use aes::cipher::{BlockCipherEncrypt, BlockModeEncrypt, KeyInit, KeyIvInit, block_padding::Pkcs7};
 use prost::Message;
 
-use super::format::{Chunk, steam_adler};
+use super::format::{self, Chunk, steam_adler};
 use super::*;
 
 mod mirrors;
+mod pinning;
 mod prefetch;
 
 const KEY: [u8; 32] = [0x42; 32];
@@ -161,6 +162,38 @@ fn manifest_version(files: Vec<ManifestFile>, encrypted_names: bool, manifest_id
     }
     output.extend_from_slice(&0x32c4_15ab_u32.to_le_bytes());
     output
+}
+
+/// A manifest as Steam's CDN serves it: names encrypted with the depot key.
+fn cdn_manifest(files: Vec<ManifestFile>, manifest_id: u64) -> Vec<u8> {
+    use base64::Engine;
+    let files = files
+        .into_iter()
+        .map(|mut file| {
+            let name = [file.name.as_bytes(), b"\0"].concat();
+            file.name = base64::engine::general_purpose::STANDARD.encode(encrypt(&name));
+            file
+        })
+        .collect();
+    manifest_version(files, true, manifest_id)
+}
+
+/// The pin of an inventory, as its name-decrypted manifest has it.
+fn pin_of(files: &[ManifestFile]) -> String {
+    hex(&pin::digest(files))
+}
+
+/// Pins for every manifest `routes` serves, as a release carries them for real versions.
+fn pins_for(routes: &HashMap<String, Vec<u8>>) -> HashMap<(u32, u64), String> {
+    routes
+        .iter()
+        .filter(|(path, _)| path.contains("/manifest/"))
+        .filter_map(|(_, zipped)| {
+            let bytes = unpack_zip(zipped, MAX_MANIFEST_BYTES).ok()?;
+            let manifest = parse_manifest(&bytes, &KEY).ok()?;
+            Some(((manifest.depot_id, manifest.manifest_id), pin_of(&manifest.files)))
+        })
+        .collect()
 }
 
 fn file(name: &str, pieces: &[&[u8]]) -> ManifestFile {
@@ -351,16 +384,25 @@ struct CdnFixture {
     requests: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
+    /// Pins its clients accept, for the manifests it serves.
+    pins: HashMap<(u32, u64), String>,
 }
 
 impl CdnFixture {
     fn new(routes: HashMap<String, Vec<u8>>) -> Self {
+        let pins = pins_for(&routes);
         Self::answering(move |path| {
             routes.get(path).map_or_else(
                 || (404, b"missing".to_vec(), Duration::ZERO),
                 |bytes| (200, bytes.clone(), Duration::ZERO),
             )
         })
+        .pinning(pins)
+    }
+
+    fn pinning(mut self, pins: HashMap<(u32, u64), String>) -> Self {
+        self.pins.extend(pins);
+        self
     }
 
     /// `answer` receives each request's path and query.
@@ -427,6 +469,7 @@ impl CdnFixture {
             requests,
             stop,
             thread: Some(worker),
+            pins: HashMap::new(),
         }
     }
 
@@ -452,6 +495,10 @@ fn serving(fixtures: &[(&str, &CdnFixture)]) -> ContentClient {
         test_endpoints: fixtures
             .iter()
             .map(|(host, fixture)| ((*host).to_string(), fixture.endpoint.clone()))
+            .collect(),
+        test_pins: fixtures
+            .iter()
+            .flat_map(|(_, fixture)| fixture.pins.clone())
             .collect(),
     }
 }
@@ -519,7 +566,7 @@ fn plan_from(destination: &Path, hosts: &[&str]) -> DepotDownload<'static> {
 fn routes(item: ManifestFile, pieces: &[&[u8]]) -> HashMap<String, Vec<u8>> {
     let mut routes = HashMap::from([(
         "/depot/42/manifest/99/5/123".into(),
-        zip(&manifest(vec![item], false)),
+        zip(&cdn_manifest(vec![item], 99)),
     )]);
     for bytes in pieces {
         routes.insert(
@@ -576,13 +623,66 @@ async fn final_verification_detects_disk_changes_before_completion() {
         matches!(result, Err(ContentError::InvalidData(reason)) if reason == "steam.content.installedHashMismatch")
     );
     assert!(directory.path().join(".bs-download/pending.json").exists());
+    assert!(!directory.path().join(".bs-download/manifests/42/99.zip").exists());
+}
+
+#[tokio::test]
+async fn a_failed_final_verification_drops_the_cached_manifest() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("game.exe");
+    let cache = directory.path().join(".bs-download/manifests/42/99.zip");
+    let fixture = CdnFixture::new(routes(file("game.exe", &[b"correct"]), &[b"correct"]));
+    let client = fixture.client();
+    client
+        .download_depot(&plan(directory.path()), &CancelToken::new(), |_| {})
+        .await
+        .unwrap();
+    assert!(cache.exists());
+    let mutated = AtomicBool::new(false);
+    let result = client
+        .download_depot(&plan(directory.path()), &CancelToken::new(), move |status| {
+            if status.phase == DownloadPhase::Verifying && !mutated.swap(true, Ordering::SeqCst) {
+                fs::write(&target, b"corrupt").unwrap();
+            }
+        })
+        .await;
+    assert!(
+        matches!(result, Err(ContentError::InvalidData(reason)) if reason == "steam.content.installedHashMismatch")
+    );
+    assert!(!cache.exists());
+}
+
+#[tokio::test]
+async fn a_file_that_assembles_to_the_wrong_hash_drops_the_cached_manifest() {
+    let directory = tempfile::tempdir().unwrap();
+    // The chunks are what the manifest lists, but the whole-file SHA-1 is not theirs.
+    let mut item = file("game.exe", &[b"chunk"]);
+    item.sha[0] ^= 1;
+    let responses = routes(item, &[b"chunk"]);
+    let cache = directory.path().join(".bs-download/manifests/42/99.zip");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, &responses["/depot/42/manifest/99/5/123"]).unwrap();
+    let fixture = CdnFixture::new(responses);
+    let result = fixture
+        .client()
+        .download_depot(&plan(directory.path()), &CancelToken::new(), |_| {})
+        .await;
+    assert!(
+        matches!(result, Err(ContentError::InvalidData(reason)) if reason == "steam.content.assembledHashMismatch")
+    );
+    assert!(
+        fixture.requests.lock().unwrap().iter().all(|path| path.contains("/chunk/")),
+        "the cached manifest was used"
+    );
+    assert!(!cache.exists());
+    assert!(!directory.path().join("game.exe").exists());
 }
 
 #[test]
 fn zero_digest_normalization_is_limited_to_empty_steam_files() {
     let mut item = file("nonempty", &[b"content"]);
     item.sha = vec![0; 20];
-    let parsed = parse_manifest(&manifest(vec![item], false), &KEY).unwrap();
+    let parsed = parse_manifest(&cdn_manifest(vec![item], 99), &KEY).unwrap();
     assert_eq!(parsed.files[0].sha, [0; 20]);
 }
 
@@ -689,11 +789,7 @@ async fn invalid_cache_is_refetched_and_a_new_manifest_installs_its_new_content(
     let mut responses = routes(file("game.exe", &[old]), &[old]);
     responses.insert(
         "/depot/42/manifest/100/5/123".into(),
-        zip(&manifest_version(
-            vec![file("game.exe", &[new])],
-            false,
-            100,
-        )),
+        zip(&cdn_manifest(vec![file("game.exe", &[new])], 100)),
     );
     responses.insert(
         format!("/depot/42/chunk/{}", hex(&Sha1::digest(new))),
@@ -750,13 +846,13 @@ async fn cached_manifest_still_hashes_and_repairs_corrupt_or_missing_files() {
     let mut responses = routes(file("good.bin", &[good]), &[good]);
     responses.insert(
         "/depot/42/manifest/99/5/123".into(),
-        zip(&manifest(
+        zip(&cdn_manifest(
             vec![
                 file("good.bin", &[good]),
                 file("bad.bin", &[repair]),
                 file("missing.bin", &[missing]),
             ],
-            false,
+            99,
         )),
     );
     for bytes in [&repair[..], &missing[..]] {
@@ -926,6 +1022,8 @@ async fn cancellation_keeps_original_and_resumes_verified_partial_chunks() {
         fs::read(directory.path().join("game.exe")).unwrap(),
         original
     );
+    let cache = directory.path().join(".bs-download/manifests/42/99.zip");
+    assert!(!cache.exists(), "only a verified installation caches its manifest");
     let resumed = fixture
         .client()
         .download_depot(&plan(directory.path()), &CancelToken::new(), |_| {})
@@ -943,6 +1041,7 @@ async fn cancellation_keeps_original_and_resumes_verified_partial_chunks() {
         !pending.exists(),
         "successful repair clears the resume marker"
     );
+    assert!(cache.exists());
     assert_eq!(
         fs::read(directory.path().join("game.exe")).unwrap(),
         pieces.concat()
@@ -988,4 +1087,217 @@ async fn traversal_manifest_does_not_create_destination() {
     assert!(matches!(result, Err(ContentError::UnsafePath(_))));
     assert!(!destination.exists());
     assert!(!parent.path().join("escaped").exists());
+}
+
+#[test]
+fn a_cdn_manifest_with_plaintext_names_is_refused() {
+    let plaintext = manifest(vec![file("game.exe", &[b"game"])], false);
+    assert!(matches!(
+        parse_manifest(&plaintext, &KEY),
+        Err(ContentError::InvalidData(reason)) if reason == "steam.format.unencryptedFileNames"
+    ));
+    // Only the test reader of Steam's own copy takes plaintext names, and only those.
+    let parsed = format::parse(&plaintext, format::Names::Plaintext).unwrap();
+    assert_eq!(parsed.files[0].name, "game.exe");
+    let encrypted = cdn_manifest(vec![file("game.exe", &[b"game"])], 99);
+    assert!(format::parse(&encrypted, format::Names::Plaintext).is_err());
+}
+
+#[test]
+fn oversized_inventories_are_refused_before_decoding() {
+    use format::{MAX_CHUNKS, MAX_ENTRIES, MAX_FILE_CHUNKS, MAX_NAME_BYTES};
+    let too_large = |files: Vec<ManifestFile>| {
+        matches!(
+            parse_manifest(&manifest(files, true), &KEY),
+            Err(ContentError::InvalidData(reason)) if reason == "steam.format.inventoryTooLarge"
+        )
+    };
+    let with_chunks = |count| ManifestFile {
+        chunks: vec![Chunk::default(); count],
+        ..Default::default()
+    };
+    assert!(too_large(vec![ManifestFile::default(); MAX_ENTRIES + 1]));
+    assert!(!too_large(vec![ManifestFile::default(); MAX_ENTRIES]));
+    assert!(too_large(vec![with_chunks(MAX_FILE_CHUNKS + 1)]));
+    assert!(!too_large(vec![with_chunks(MAX_FILE_CHUNKS)]));
+    assert!(too_large(vec![
+        with_chunks(MAX_FILE_CHUNKS);
+        MAX_CHUNKS / MAX_FILE_CHUNKS + 1
+    ]));
+    let long = "n".repeat(MAX_NAME_BYTES + 1);
+    assert!(too_large(vec![ManifestFile {
+        name: long.clone(),
+        ..Default::default()
+    }]));
+    assert!(too_large(vec![ManifestFile {
+        link_target: long,
+        ..Default::default()
+    }]));
+}
+
+#[test]
+fn chunks_must_declare_their_compressed_size() {
+    let mut item = file("game.exe", &[b"game"]);
+    item.chunks[0].compressed_size = 0;
+    assert!(matches!(
+        validate_manifest_files(std::slice::from_ref(&item)),
+        Err(ContentError::InvalidData(reason)) if reason == "steam.content.invalidChunkLayout"
+    ));
+    assert!(decode_chunk(&encrypt(&zip(b"game")), &item.chunks[0], &KEY).is_err());
+}
+
+#[tokio::test]
+async fn an_unpinned_manifest_is_refused_before_any_request() {
+    let parent = tempfile::tempdir().unwrap();
+    let destination = parent.path().join("install");
+    let fixture = CdnFixture::new(routes(file("game.exe", &[b"game"]), &[b"game"]));
+    let mut client = fixture.client();
+    client.test_pins.clear();
+    let result = client
+        .download_depot(&plan(&destination), &CancelToken::new(), |_| {})
+        .await;
+    assert!(matches!(result, Err(ContentError::UnpinnedManifest)));
+    assert!(matches!(
+        client.cached_manifest(&destination, 42, 99, &KEY).await,
+        Err(ContentError::UnpinnedManifest)
+    ));
+    assert!(fixture.requests.lock().unwrap().is_empty());
+    assert!(!destination.exists());
+    // Only real versions are built in.
+    assert!(pin::built_in(42, 99).is_none());
+}
+
+#[tokio::test]
+async fn a_manifest_that_misses_its_pin_is_refused_before_any_chunk_or_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let responses = routes(file("game.exe", &[b"replaced"]), &[b"replaced"]);
+    // Two servers, so the refusal isn't held up by a single server resting after its failures.
+    let first = CdnFixture::new(responses.clone());
+    let second = CdnFixture::new(responses);
+    let mut client = serving(&[("first.cdn", &first), ("second.cdn", &second)]);
+    client
+        .test_pins
+        .insert((42, 99), pin_of(&[file("game.exe", &[b"pinned"])]));
+    let result = client
+        .download_depot(
+            &plan_from(directory.path(), &["first.cdn", "second.cdn"]),
+            &CancelToken::new(),
+            |_| {},
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(ContentError::InvalidData(reason)) if reason == "steam.content.manifestPinMismatch"
+    ));
+    assert_eq!(first.chunk_requests() + second.chunk_requests(), 0);
+    assert!(!directory.path().join("game.exe").exists());
+    assert!(
+        !directory.path().join(PARTIAL_DIRECTORY).exists(),
+        "not even the manifest cache is written"
+    );
+}
+
+#[tokio::test]
+async fn a_server_whose_manifest_misses_the_pin_loses_to_one_that_matches() {
+    let directory = tempfile::tempdir().unwrap();
+    let pinned: &[&[u8]] = &[b"pinned game"];
+    let replaced: &[&[u8]] = &[b"replaced game"];
+    let honest_routes = routes(file("game.exe", pinned), pinned);
+    // Listed first, so it answers the manifest request first, with a manifest of its choosing.
+    let rogue = CdnFixture::new(routes(file("game.exe", replaced), replaced));
+    let honest = CdnFixture::new(honest_routes.clone());
+    let mut client = serving(&[("rogue.cdn", &rogue), ("honest.cdn", &honest)]);
+    client.test_pins = pins_for(&honest_routes);
+    client
+        .download_depot(
+            &plan_from(directory.path(), &["rogue.cdn", "honest.cdn"]),
+            &CancelToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read(directory.path().join("game.exe")).unwrap(),
+        pinned.concat()
+    );
+    assert!(
+        rogue
+            .requests
+            .lock()
+            .unwrap()
+            .contains(&"/depot/42/manifest/99/5/123".to_string())
+    );
+    let replaced_chunk = format!("/depot/42/chunk/{}", hex(&Sha1::digest(replaced[0])));
+    assert!(!rogue.requests.lock().unwrap().contains(&replaced_chunk));
+}
+
+#[tokio::test]
+async fn a_chunk_body_longer_than_its_compressed_size_is_refused_unread() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut responses = routes(file("game.exe", &[b"game"]), &[b"game"]);
+    for (path, body) in &mut responses {
+        if path.contains("/chunk/") {
+            body.push(0);
+        }
+    }
+    let first = CdnFixture::new(responses.clone());
+    let second = CdnFixture::new(responses);
+    let client = serving(&[("first.cdn", &first), ("second.cdn", &second)]);
+    let result = client
+        .download_depot(
+            &plan_from(directory.path(), &["first.cdn", "second.cdn"]),
+            &CancelToken::new(),
+            |_| {},
+        )
+        .await;
+    // The advertised length already exceeds the chunk's compressed_size, so the body isn't read; a
+    // flat limit would have read it and left decode_chunk to refuse its size.
+    assert!(matches!(
+        result,
+        Err(ContentError::InvalidData(reason)) if reason == "steam.content.cdnResponseTooLarge"
+    ));
+    assert!(!directory.path().join("game.exe").exists());
+}
+
+#[tokio::test]
+async fn a_poisoned_manifest_cache_is_fetched_again_not_trusted() {
+    let directory = tempfile::tempdir().unwrap();
+    let pinned: &[&[u8]] = &[b"pinned game"];
+    let fixture = CdnFixture::new(routes(file("game.exe", pinned), pinned));
+    let client = fixture.client();
+    client
+        .download_depot(&plan(directory.path()), &CancelToken::new(), |_| {})
+        .await
+        .unwrap();
+    let cache = directory.path().join(".bs-download/manifests/42/99.zip");
+    let honest = fs::read(&cache).unwrap();
+    // Well formed and encrypted with the depot key: only the pin tells it apart, as it would an
+    // imported folder's cache.
+    let replaced: &[u8] = b"replaced game";
+    fs::write(
+        &cache,
+        zip(&cdn_manifest(vec![file("game.exe", &[replaced])], 99)),
+    )
+    .unwrap();
+    assert!(
+        client
+            .cached_manifest(directory.path(), 42, 99, &KEY)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let before = fixture.requests.lock().unwrap().len();
+    client
+        .download_depot(&plan(directory.path()), &CancelToken::new(), |_| {})
+        .await
+        .unwrap();
+    assert_eq!(
+        &fixture.requests.lock().unwrap()[before..],
+        ["/depot/42/manifest/99/5/123"]
+    );
+    assert_eq!(
+        fs::read(directory.path().join("game.exe")).unwrap(),
+        pinned.concat()
+    );
+    assert_eq!(fs::read(&cache).unwrap(), honest);
 }

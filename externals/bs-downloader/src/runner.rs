@@ -21,6 +21,10 @@ pub async fn run(
     session: &PendingSession,
 ) -> Result<()> {
     let manifest = options.manifest_id()?;
+    // Pinned or nothing: refuse an unpinned version before signing in, so it mints no Steam session.
+    if !crate::content::is_pinned(options.depot, manifest) {
+        return Err("UnpinnedManifest");
+    }
     let http = crate::network::client().map_err(|_| "ConnectionError")?;
     let handling = token_handling(&options);
     emit("Diagnostic", "Authentication", "");
@@ -453,6 +457,7 @@ fn content_error(error: ContentError) -> &'static str {
         | ContentError::UnsupportedSymlink(_) => "InvalidManifest",
         ContentError::Io(_) => "DirectoryCreate",
         ContentError::Cancelled | ContentError::AlreadyDownloading => "NotCompleted",
+        ContentError::UnpinnedManifest => "UnpinnedManifest",
     }
 }
 
@@ -497,6 +502,20 @@ mod progress_tests {
             let options: Options = serde_json::from_value(value).unwrap();
             assert_eq!(token_handling(&options), expected, "{extra}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_unpinned_manifest_is_refused_before_signing_in() {
+        let options: Options = serde_json::from_value(serde_json::json!({
+            "app": 620980, "depot": 620981, "manifest": "1", "directory": std::env::temp_dir(),
+            "username": "fixture-user", "password": "fixture-password",
+        }))
+        .unwrap();
+        let (_commands, mut input) = mpsc::channel(1);
+        let session = PendingSession::default();
+        let result = run(options, &mut input, &CancelToken::new(), &session).await;
+        assert_eq!(result, Err("UnpinnedManifest"));
+        assert!(session.lock().is_none(), "no Steam session was started");
     }
 
     #[tokio::test]

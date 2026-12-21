@@ -1,4 +1,5 @@
 use std::{
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -8,7 +9,7 @@ use crate::install::{self, PARTIAL_DIRECTORY};
 use super::{
     ContentError, MAX_MANIFEST_BYTES,
     format::{Manifest, parse_manifest, unpack_zip},
-    invalid, validate_manifest_files,
+    invalid, pin, validate_manifest_files,
 };
 #[derive(Clone)]
 pub struct CachedManifest {
@@ -20,6 +21,7 @@ pub(super) fn load(
     depot_id: u32,
     manifest_id: u64,
     key: &[u8; 32],
+    pinned: &str,
 ) -> Result<Option<CachedManifest>, ContentError> {
     let relative = relative_path(depot_id, manifest_id);
     let Some(archive) = install::read_cached_file(destination, &relative, MAX_MANIFEST_BYTES)?
@@ -32,6 +34,10 @@ pub(super) fn load(
         if manifest.depot_id != depot_id || manifest.manifest_id != manifest_id {
             return Err(invalid("steam.cache.manifestDepotMismatch"));
         }
+        // The cache lives inside the instance folder and travels with imported folders: it is
+        // trusted only as far as it matches the pin. A mismatch is a miss, so the manifest is
+        // fetched again and checked as it arrives.
+        pin::check(&manifest.files, pinned)?;
         validate_manifest_files(&manifest.files)?;
         Ok(CachedManifest {
             manifest: Arc::new(manifest),
@@ -60,6 +66,18 @@ pub(super) fn store(
     Ok(())
 }
 
+pub(super) fn remove(
+    destination: &Path,
+    depot_id: u32,
+    manifest_id: u64,
+) -> Result<(), ContentError> {
+    let path = install::checked_file_path(destination, &relative_path(depot_id, manifest_id))?;
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
 fn relative_path(depot_id: u32, manifest_id: u64) -> PathBuf {
     PathBuf::from(PARTIAL_DIRECTORY)
         .join("manifests")
@@ -75,6 +93,7 @@ mod tests {
     };
     use base64::{Engine, engine::general_purpose::STANDARD};
     use prost::Message;
+    use sha1::{Digest, Sha1};
     use std::fs::{self, File};
 
     const KEY: [u8; 32] = [0x42; 32];
@@ -95,6 +114,10 @@ mod tests {
     }
 
     fn archive(depot: u32, manifest: u64, filename: &str) -> Vec<u8> {
+        archive_with_names(depot, manifest, filename, true)
+    }
+
+    fn archive_with_names(depot: u32, manifest: u64, filename: &str, encrypted: bool) -> Vec<u8> {
         let iv = [0x12; 16];
         let mut name = filename.as_bytes().to_vec();
         name.push(0);
@@ -109,7 +132,11 @@ mod tests {
         let mut encrypted_name = encrypted_iv.to_vec();
         encrypted_name.extend_from_slice(name);
         let file = super::super::format::ManifestFile {
-            name: STANDARD.encode(encrypted_name),
+            name: if encrypted {
+                STANDARD.encode(encrypted_name)
+            } else {
+                filename.into()
+            },
             sha: vec![
                 0xda, 0x39, 0xa3, 0xee, 0x5e, 0x6b, 0x4b, 0x0d, 0x32, 0x55, 0xbf, 0xef, 0x95, 0x60,
                 0x18, 0x90, 0xaf, 0xd8, 0x07, 0x09,
@@ -120,7 +147,7 @@ mod tests {
         let metadata = Metadata {
             depot,
             manifest,
-            encrypted_names: true,
+            encrypted_names: encrypted,
         }
         .encode_to_vec();
         let mut data = Vec::new();
@@ -135,6 +162,20 @@ mod tests {
         }
         data.extend_from_slice(&0x32c4_15ab_u32.to_le_bytes());
         stored_zip(&data)
+    }
+
+    fn game_pin() -> String {
+        pin_for("game.exe")
+    }
+
+    /// The pin of the one-file inventory `archive` builds.
+    fn pin_for(filename: &str) -> String {
+        let file = super::super::format::ManifestFile {
+            name: filename.into(),
+            sha: Sha1::digest([]).to_vec(),
+            ..Default::default()
+        };
+        crate::install::hex(&pin::digest(&[file]))
     }
 
     fn stored_zip(data: &[u8]) -> Vec<u8> {
@@ -178,7 +219,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let bytes = archive(42, 99, "game.exe");
         store(directory.path(), 42, 99, &bytes).unwrap();
-        let cached = load(directory.path(), 42, 99, &KEY).unwrap().unwrap();
+        let cached = load(directory.path(), 42, 99, &KEY, &game_pin()).unwrap().unwrap();
         assert_eq!(cached.manifest.files[0].name, "game.exe");
         assert_eq!(
             fs::read(directory.path().join(relative_path(42, 99))).unwrap(),
@@ -189,7 +230,7 @@ mod tests {
                 .windows(b"game.exe".len())
                 .any(|window| window == b"game.exe")
         );
-        assert!(load(directory.path(), 42, 100, &KEY).unwrap().is_none());
+        assert!(load(directory.path(), 42, 100, &KEY, &game_pin()).unwrap().is_none());
     }
 
     #[test]
@@ -207,33 +248,54 @@ mod tests {
             archive(42, 99, "../escape"),
         ] {
             store(directory.path(), 42, 99, &bytes).unwrap();
-            assert!(load(directory.path(), 42, 99, &KEY).unwrap().is_none());
+            assert!(load(directory.path(), 42, 99, &KEY, &game_pin()).unwrap().is_none());
         }
+        // Even with its own pin, an unsafe path is refused.
+        store(directory.path(), 42, 99, &archive(42, 99, "../escape")).unwrap();
+        assert!(
+            load(directory.path(), 42, 99, &KEY, &pin_for("../escape"))
+                .unwrap()
+                .is_none()
+        );
         store(directory.path(), 42, 99, &valid).unwrap();
-        assert!(load(directory.path(), 42, 99, &[0; 32]).unwrap().is_none());
+        assert!(load(directory.path(), 42, 99, &[0; 32], &game_pin()).unwrap().is_none());
         let file = File::options()
             .write(true)
             .open(directory.path().join(relative_path(42, 99)))
             .unwrap();
         file.set_len(MAX_MANIFEST_BYTES as u64 + 1).unwrap();
-        assert!(load(directory.path(), 42, 99, &KEY).unwrap().is_none());
+        assert!(load(directory.path(), 42, 99, &KEY, &game_pin()).unwrap().is_none());
+    }
+
+    #[test]
+    fn cached_manifests_must_match_the_pin_and_have_encrypted_names() {
+        let directory = tempfile::tempdir().unwrap();
+        // Well formed and encrypted with the depot key, but not the pinned content: a poisoned cache.
+        store(directory.path(), 42, 99, &archive(42, 99, "other.exe")).unwrap();
+        assert!(load(directory.path(), 42, 99, &KEY, &game_pin()).unwrap().is_none());
+        // The pinned content, but with plaintext names, which the CDN never serves.
+        let plaintext = archive_with_names(42, 99, "game.exe", false);
+        store(directory.path(), 42, 99, &plaintext).unwrap();
+        assert!(load(directory.path(), 42, 99, &KEY, &game_pin()).unwrap().is_none());
+        store(directory.path(), 42, 99, &archive(42, 99, "game.exe")).unwrap();
+        assert!(load(directory.path(), 42, 99, &KEY, &game_pin()).unwrap().is_some());
     }
 
     #[test]
     fn cache_miss_does_not_create_installation_and_snapshot_survives_disk_changes() {
         let directory = tempfile::tempdir().unwrap();
         let absent = directory.path().join("absent");
-        assert!(load(&absent, 42, 99, &KEY).unwrap().is_none());
+        assert!(load(&absent, 42, 99, &KEY, &game_pin()).unwrap().is_none());
         assert!(!absent.exists());
         store(directory.path(), 42, 99, &archive(42, 99, "game.exe")).unwrap();
-        let snapshot = load(directory.path(), 42, 99, &KEY).unwrap().unwrap();
+        let snapshot = load(directory.path(), 42, 99, &KEY, &game_pin()).unwrap().unwrap();
         fs::write(
             directory.path().join(relative_path(42, 99)),
             b"corrupted after load",
         )
         .unwrap();
         assert_eq!(snapshot.manifest.files[0].name, "game.exe");
-        assert!(load(directory.path(), 42, 99, &KEY).unwrap().is_none());
+        assert!(load(directory.path(), 42, 99, &KEY, &game_pin()).unwrap().is_none());
     }
 
     #[cfg(unix)]
@@ -244,7 +306,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), directory.path().join(PARTIAL_DIRECTORY))
             .unwrap();
         assert!(matches!(
-            load(directory.path(), 42, 99, &KEY),
+            load(directory.path(), 42, 99, &KEY, &game_pin()),
             Err(ContentError::UnsafePath(_))
         ));
         assert!(matches!(
@@ -272,7 +334,7 @@ mod tests {
                 fs::hard_link(&external_file, &cache_path).unwrap();
             }
             assert!(matches!(
-                load(directory.path(), 42, 99, &KEY),
+                load(directory.path(), 42, 99, &KEY, &game_pin()),
                 Err(ContentError::UnsafePath(_))
             ));
             assert!(matches!(

@@ -465,6 +465,7 @@
                         "DepotNotFound": "Beat Saber kann nicht heruntergeladen werden 😥 Versuche es später noch einmal 😕",
                         "NotCompleted": "Der Download konnte nicht beendet werden ¯\\_(ツ)_/¯",
                         "InvalidManifest": "Beat Saber kann nicht heruntergeladen werden 😥 Versuche es später noch einmal 😕",
+                        "UnpinnedManifest": "Diese Beat-Saber-Version kann nicht heruntergeladen oder überprüft werden: BSManager hat noch keinen geprüften Fingerabdruck dafür.",
                         "NoValidKey": "Beat Saber kann nicht heruntergeladen werden 😥 Versuche es später noch einmal 😕",
                         "NoManifestCode": "Beat Saber kann nicht heruntergeladen werden 😥 Versuche es später noch einmal 😕",
                         "Unknown": "Ein unbekannter Fehler ist aufgetreten ¯\\_(ツ)_/¯",

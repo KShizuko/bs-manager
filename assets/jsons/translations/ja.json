@@ -465,6 +465,7 @@
                         "DepotNotFound": "Beat Saberがダウンロードできませんでした 😥 もう一度お試しください 😕",
                         "NotCompleted": "ダウンロードができませんでした。(´・ω・`)",
                         "InvalidManifest": "Beat Saberがダウンロードできませんでした 😥 もう一度お試しください 😕",
+                        "UnpinnedManifest": "このバージョンのBeat Saberはダウンロードも検証もできません。BSManagerにはまだこのバージョンの検証済みフィンガープリントがありません。",
                         "NoValidKey": "Beat Saberがダウンロードできませんでした 😥 もう一度お試しください 😕",
                         "NoManifestCode": "Beat Saberがダウンロードできませんでした 😥 もう一度お試しください 😕",
                         "Unknown": "不明なエラーが発生しました (´・ω・`)",

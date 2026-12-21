@@ -70,6 +70,10 @@ When it prints `done`, BSManager is in the Frame's **Launch program** list (see 
    `/home/steamos/.local/share/Steam/steamapps/common/Proton 11.0 (ARM64)`.
 2. Sign in with Steam and download or select a Beat Saber version the native ARM64 build supports
    (see bs-arm64's [Game versions](https://github.com/DaVarga/bs-arm64#game-versions)).
+   BSManager only downloads versions whose file list matches a fingerprint it ships with, taken
+   from what Steam's own client installed. For now that's **1.44.1**. Downloading or verifying
+   (**Verify files**) other versions is refused before BSManager contacts Steam, with a message
+   that it has no verified fingerprint for them, until a later BSManager adds theirs.
 3. **Launch** the version once and wait until the menu appears, then quit. The first start takes a
    while. It creates BSManager's Wine prefix, which installing mods needs.
 

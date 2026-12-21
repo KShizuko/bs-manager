@@ -15,6 +15,27 @@ const METADATA_MAGIC: u32 = 0x1f48_12be;
 const SIGNATURE_MAGIC: u32 = 0x1b81_b817;
 const END_MAGIC: u32 = 0x32c4_15ab;
 
+// Limits on the inventory, checked on the encoded payload before it is decoded. Decoding allocates
+// a struct per entry and per chunk, so a 128 MiB payload of empty entries would otherwise expand to
+// gigabytes. For scale, Beat Saber 1.44.1 (depot 620981) has 566 entries, at most 64 chunks in one
+// file, 2,098 chunks in all, and names of at most 146 bytes (236 once encrypted).
+pub(super) const MAX_ENTRIES: usize = 16_384;
+pub(super) const MAX_FILE_CHUNKS: usize = 8_192;
+pub(super) const MAX_CHUNKS: usize = 262_144;
+/// Applies to a name or link target as stored, encrypted or not.
+pub(super) const MAX_NAME_BYTES: usize = 4_096;
+
+/// How a manifest's file names are read.
+pub(super) enum Names<'a> {
+    /// Encrypted with the depot key, as Steam's CDN serves them. Downloads and the manifest cache
+    /// accept nothing else.
+    Encrypted(&'a [u8; 32]),
+    /// Plaintext, as Steam's client keeps its own copy (steamapps/depotcache). Only tests read that
+    /// copy, to compute pins.
+    #[cfg(test)]
+    Plaintext,
+}
+
 pub(super) struct Manifest {
     pub depot_id: u32,
     pub manifest_id: u64,
@@ -79,7 +100,12 @@ struct Metadata {
     clear_crc: u32,
 }
 
+/// Parses a manifest as Steam's CDN serves it.
 pub(super) fn parse_manifest(data: &[u8], key: &[u8; 32]) -> Result<Manifest, ContentError> {
+    parse(data, Names::Encrypted(key))
+}
+
+pub(super) fn parse(data: &[u8], names: Names<'_>) -> Result<Manifest, ContentError> {
     let mut cursor = 0_usize;
     let mut payload: Option<&[u8]> = None;
     let mut metadata = None;
@@ -114,6 +140,16 @@ pub(super) fn parse_manifest(data: &[u8], key: &[u8; 32]) -> Result<Manifest, Co
     if !signature_seen {
         return Err(invalid("steam.format.signatureMissing"));
     }
+    let key = match names {
+        Names::Encrypted(key) if metadata.encrypted_names => Some(key),
+        // The CDN always encrypts names with the depot key. Plaintext names mean the manifest didn't
+        // come from Steam as served.
+        Names::Encrypted(_) => return Err(invalid("steam.format.unencryptedFileNames")),
+        #[cfg(test)]
+        Names::Plaintext if !metadata.encrypted_names => None,
+        #[cfg(test)]
+        Names::Plaintext => return Err(invalid("steam.format.encryptedFileNames")),
+    };
     let expected_crc = if metadata.encrypted_names {
         metadata.encrypted_crc
     } else {
@@ -127,10 +163,11 @@ pub(super) fn parse_manifest(data: &[u8], key: &[u8; 32]) -> Result<Manifest, Co
             return Err(invalid("steam.format.invalidManifestCrc"));
         }
     }
+    check_inventory_size(payload)?;
     let mut payload =
         Payload::decode(payload).map_err(|_| invalid("steam.format.invalidProtobufInventory"))?;
     for file in &mut payload.files {
-        if metadata.encrypted_names {
+        if let Some(key) = key {
             file.name = decrypt_name(&file.name, key)?;
             if !file.link_target.is_empty() {
                 file.link_target = decrypt_name(&file.link_target, key)?;
@@ -147,6 +184,79 @@ pub(super) fn parse_manifest(data: &[u8], key: &[u8; 32]) -> Result<Manifest, Co
         manifest_id: metadata.manifest_id,
         files: payload.files,
     })
+}
+
+/// Counts entries and chunks and measures names on the encoded payload, without allocating.
+fn check_inventory_size(payload: &[u8]) -> Result<(), ContentError> {
+    let too_large = || invalid("steam.format.inventoryTooLarge");
+    let (mut entries, mut chunks) = (0_usize, 0_usize);
+    for_each_field(payload, |field, value| {
+        let (1, Some(entry)) = (field, value) else {
+            return Ok(());
+        };
+        entries += 1;
+        let mut file_chunks = 0_usize;
+        for_each_field(entry, |field, value| {
+            match (field, value) {
+                (6, Some(_)) => file_chunks += 1,
+                (1 | 7, Some(text)) if text.len() > MAX_NAME_BYTES => return Err(too_large()),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        chunks += file_chunks;
+        if entries > MAX_ENTRIES || file_chunks > MAX_FILE_CHUNKS || chunks > MAX_CHUNKS {
+            return Err(too_large());
+        }
+        Ok(())
+    })
+}
+
+/// Walks a protobuf message's fields, passing each field number with its bytes when it is
+/// length-delimited. Groups, which Steam's manifests never use, are refused.
+fn for_each_field(
+    message: &[u8],
+    mut visit: impl FnMut(u64, Option<&[u8]>) -> Result<(), ContentError>,
+) -> Result<(), ContentError> {
+    let malformed = || invalid("steam.format.invalidProtobufInventory");
+    let mut cursor = 0_usize;
+    while cursor < message.len() {
+        let key = varint(message, &mut cursor)?;
+        let value = match key & 7 {
+            0 => {
+                varint(message, &mut cursor)?;
+                None
+            }
+            wire @ (1 | 2 | 5) => {
+                let length = match wire {
+                    1 => 8,
+                    5 => 4,
+                    _ => usize::try_from(varint(message, &mut cursor)?).map_err(|_| malformed())?,
+                };
+                let bytes = slice(message, cursor, length)?;
+                cursor += length;
+                (wire == 2).then_some(bytes)
+            }
+            _ => return Err(malformed()),
+        };
+        visit(key >> 3, value)?;
+    }
+    Ok(())
+}
+
+fn varint(data: &[u8], cursor: &mut usize) -> Result<u64, ContentError> {
+    let mut value = 0_u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *data
+            .get(*cursor)
+            .ok_or_else(|| invalid("steam.format.invalidProtobufInventory"))?;
+        *cursor += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+    }
+    Err(invalid("steam.format.invalidProtobufInventory"))
 }
 
 fn decrypt_name(name: &str, key: &[u8; 32]) -> Result<String, ContentError> {
@@ -189,7 +299,7 @@ pub(super) fn decode_chunk(
     if encrypted.len() > MAX_CHUNK_BYTES || expected.original_size as usize > MAX_CHUNK_BYTES {
         return Err(invalid("steam.format.chunkTooLarge"));
     }
-    if expected.compressed_size != 0 && encrypted.len() != expected.compressed_size as usize {
+    if encrypted.len() != expected.compressed_size as usize {
         return Err(invalid("steam.format.invalidCdnChunkSize"));
     }
     let compressed = decrypt(encrypted, key)?;

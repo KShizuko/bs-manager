@@ -465,6 +465,7 @@
                         "DepotNotFound": "Impossibile scaricare Beat Saber 😥 riprova più tardi 😕",
                         "NotCompleted": "Il download non è stato completato ¯\\_(ツ)_/¯",
                         "InvalidManifest": "Impossibile scaricare Beat Saber 😥 riprova più tardi 😕",
+                        "UnpinnedManifest": "Questa versione di Beat Saber non può essere scaricata né verificata: BSManager non ha ancora un'impronta verificata per essa.",
                         "NoValidKey": "Impossibile scaricare Beat Saber 😥 riprova più tardi 😕",
                         "NoManifestCode": "Impossibile scaricare Beat Saber 😥 riprova più tardi 😕",
                         "Unknown": "Si è verificato un errore sconosciuto ¯\\_(ツ)_/¯",

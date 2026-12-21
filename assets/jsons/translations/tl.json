@@ -465,6 +465,7 @@
                         "DepotNotFound": "Hindi magawang i-download ang Beat Saber 😥 subukan muli maya-maya 😕",
                         "NotCompleted": "Hindi nakumpleto ang pag-download ¯\\_(ツ)_/¯",
                         "InvalidManifest": "Hindi magawang i-download ang Beat Saber 😥 subukan muli maya-maya 😕",
+                        "UnpinnedManifest": "Hindi ma-download o ma-verify ang bersyong ito ng Beat Saber: wala pang beripikadong fingerprint ang BSManager para dito.",
                         "NoValidKey": "Hindi magawang i-download ang Beat Saber 😥 subukan muli maya-maya 😕",
                         "NoManifestCode": "Hindi magawang i-download ang Beat Saber 😥 subukan muli maya-maya 😕",
                         "Unknown": "May error na nangyari ¯\\_(ツ)_/¯",

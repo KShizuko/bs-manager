@@ -88,6 +88,7 @@ async fn a_lone_server_is_tried_again_after_a_failure() {
     let directory = tempfile::tempdir().unwrap();
     let (pieces, routes) = game(4);
     let answered = std::sync::atomic::AtomicUsize::new(0);
+    let pins = pins_for(&routes);
     let fixture = CdnFixture::answering(move |path| {
         // Every third request, the manifest's first among them, meets a
         // transient failure.
@@ -96,7 +97,8 @@ async fn a_lone_server_is_tried_again_after_a_failure() {
         }
         let bytes = routes.get(path).cloned().unwrap_or_default();
         (200, bytes, Duration::ZERO)
-    });
+    })
+    .pinning(pins);
     fixture
         .client()
         .download_depot(&plan(directory.path()), &CancelToken::new(), |_| {})
@@ -167,13 +169,15 @@ async fn a_corrupt_manifest_moves_to_another_server() {
 async fn a_server_that_refuses_the_depot_serves_it_once_authorized() {
     let directory = tempfile::tempdir().unwrap();
     let (pieces, routes) = game(4);
+    let pins = pins_for(&routes);
     let fixture = CdnFixture::answering(move |target| {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         match routes.get(path) {
             Some(bytes) if query == "token=granted" => (200, bytes.clone(), Duration::ZERO),
             _ => (403, b"forbidden".to_vec(), Duration::ZERO),
         }
-    });
+    })
+    .pinning(pins);
     let grant = Grant::new(Some("?token=granted"));
     let mut plan = plan(directory.path());
     plan.authorization = Some(&grant);
@@ -194,7 +198,9 @@ async fn a_depot_every_server_refuses_fails_as_forbidden() {
     let directory = tempfile::tempdir().unwrap();
     let refuse = || CdnFixture::answering(|_| (403, b"forbidden".to_vec(), Duration::ZERO));
     let (first, second) = (refuse(), refuse());
-    let client = serving(&[("first.cdn", &first), ("second.cdn", &second)]);
+    let mut client = serving(&[("first.cdn", &first), ("second.cdn", &second)]);
+    // A pinned version, so the refusal is what fails it; no manifest ever arrives to compare.
+    client.test_pins.insert((42, 99), pin_of(&[]));
     // Each server gets one token; refusing it too retires the server.
     let grant = Grant::new(Some("token=refused"));
     let mut plan = plan_from(directory.path(), &["first.cdn", "second.cdn"]);
@@ -347,6 +353,7 @@ async fn cdn_tokens_are_requested_for_each_authorization_host() {
     let (pieces, routes) = game(24);
     let protected = || {
         let routes = routes.clone();
+        let pins = pins_for(&routes);
         CdnFixture::answering(move |target| {
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
             if query == "token=granted" {
@@ -355,6 +362,7 @@ async fn cdn_tokens_are_requested_for_each_authorization_host() {
                 (403, b"forbidden".to_vec(), Duration::ZERO)
             }
         })
+        .pinning(pins)
     };
     let (first, second) = (protected(), protected());
     let client = serving(&[("first.cdn", &first), ("second.cdn", &second)]);

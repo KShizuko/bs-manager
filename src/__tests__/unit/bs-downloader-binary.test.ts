@@ -9,7 +9,9 @@ describe("packaged bs-downloader protocol", () => {
     });
 
     it.each([
-        { app: 620980, manifest: "12345678901234567890", expected: "InvalidCredentials" },
+        // The pinned 1.44.1 manifest gets as far as signing in; an unpinned one is refused before that.
+        { app: 620980, manifest: "7621452421350879947", expected: "InvalidCredentials" },
+        { app: 620980, manifest: "12345678901234567890", expected: "UnpinnedManifest" },
         { app: 1, manifest: "12345678901234567890", expected: "InvalidManifest" },
         { app: 620980, manifest: "18446744073709551616", expected: "InvalidManifest" },
     ])("returns $expected without network access or false success", async ({ app, manifest, expected }) => {

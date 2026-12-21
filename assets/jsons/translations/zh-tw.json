@@ -465,6 +465,7 @@
                         "DepotNotFound": "無法下載 Beat Saber 😥 稍後重試 😕",
                         "NotCompleted": "下載無法完成 ¯\\_(ツ)_/¯",
                         "InvalidManifest": "無法下載 Beat Saber 😥 稍後重試 😕",
+                        "UnpinnedManifest": "無法下載或驗證此 Beat Saber 版本：BSManager 尚未擁有此版本經驗證的指紋。",
                         "NoValidKey": "無法下載 Beat Saber 😥 稍後重試 😕",
                         "NoManifestCode": "無法下載 Beat Saber 😥 稍後重試 😕",
                         "Unknown": "發生了一個錯誤 ¯\\_(ツ)_/¯",

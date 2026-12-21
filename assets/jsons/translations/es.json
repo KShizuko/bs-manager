@@ -465,6 +465,7 @@
                         "DepotNotFound": "No se puede descargar Beat Saber 😥 inténtalo más tarde 😕",
                         "NotCompleted": "La descarga no pudo completarse ¯\\_(ツ)_/¯",
                         "InvalidManifest": "No se puede descargar Beat Saber 😥 inténtalo más tarde 😕",
+                        "UnpinnedManifest": "Esta versión de Beat Saber no se puede descargar ni verificar: BSManager aún no tiene una huella verificada para ella.",
                         "NoValidKey": "No se puede descargar Beat Saber 😥 inténtalo más tarde 😕",
                         "NoManifestCode": "No se puede descargar Beat Saber 😥 inténtalo más tarde 😕",
                         "Unknown": "Se ha producido un error desconocido ¯\\_(ツ)_/¯",

@@ -24,6 +24,8 @@ ruzstd = "0.9.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.11"
+# SHA-256 for the manifest pins (src/content/pin.rs); its dependencies are sha1's.
+sha2 = "0.11.3"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "net", "io-util"] }

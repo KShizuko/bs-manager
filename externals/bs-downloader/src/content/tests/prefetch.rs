@@ -185,7 +185,7 @@ async fn cancellation_bounds_prepared_files_and_resumes_each_verified_partial() 
         .collect();
     let mut responses = HashMap::from([(
         "/depot/42/manifest/99/5/123".into(),
-        zip(&manifest(files.clone(), false)),
+        zip(&cdn_manifest(files.clone(), 99)),
     )]);
     for bytes in pieces.iter().flatten() {
         responses.insert(

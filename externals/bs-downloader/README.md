@@ -129,7 +129,8 @@ checksums. The engine supports ZIP/DEFLATE, VZip/LZMA and VZstd/Zstandard. It us
 up to sixty-four concurrent chunk downloads across the CDN pool, up to thirty-two
 prepared files and four verification readers. Completed chunks are written at
 their offsets as they arrive, so a slow chunk holds up only its own file. Up to
-sixteen decoded chunks wait for the writer, and response sizes are bounded.
+sixteen decoded chunks wait for the writer, and response sizes are bounded: a chunk body by the
+chunk's compressed size in the manifest, which must not be zero.
 
 Progress tracks installed bytes across CDN retries. Existing files are inspected
 first for resumption; the final verification phase starts after all files are
@@ -145,11 +146,41 @@ as with a normal game repair.
 
 Manifest v5 is supported. Symlink entries and unsafe paths are rejected. The
 manifest signature section must be present, but its RSA signature is not verified;
-HTTPS and the manifest/chunk checksums are verified. VZipDelta, LAN transfers,
+the manifest pin below stands in for it. VZipDelta, LAN transfers,
 private branches, disk-space reservation and sharing chunks between installations
 are not implemented. Resume data belongs to each installation. A pending marker
 identifies the depot and manifest until all files finish, so BSManager can resume
 even if its library scan has already discovered the partial installation.
+
+## Manifest pins
+
+Pinned or nothing: the downloader only installs a (depot, manifest) listed in
+`src/content/pin.rs`, which for now holds Beat Saber 1.44.1 (620981, 7621452421350879947).
+Any other version is refused with `Error/UnpinnedManifest` right after the start command,
+before signing in, and can be neither downloaded nor verified until its pin is added in a
+reviewed change.
+
+Every file's SHA-1 comes from the manifest, and its signature isn't checked, so without a pin a
+CDN server (partner caches included) that answers the manifest request first could choose what
+gets installed. A pin is a SHA-256 over the manifest's parsed, name-decrypted file list: each
+entry's path (`\` as `/`), type, size, executable flag, whole-file SHA-1 and chunk list (each
+chunk's SHA-1, Adler-32, offset and both sizes), sorted by path. The exact serialization is
+documented in `pin.rs`. Steam's client keeps its own copy with
+decrypted names and no signature, so pins are computed from that copy
+(`steamapps/depotcache/<depot>_<manifest>.manifest` after Steam installed the version) by a test
+that also checks every file against `sha1sum` of Steam's installation. Both files are committed
+under `src/content/tests/steam-client`.
+
+A CDN manifest must have encrypted names. Its pin is checked right after the names are decrypted,
+before any chunk is requested or file written; a server whose manifest doesn't match counts as a
+failed server, and the request moves on to another one. A cached manifest
+(`.bs-download/manifests` inside the installation, which travels with imported folders) is checked
+the same way when it is loaded and is fetched again if it doesn't match. It is written only once
+an installation has passed its final verification, and removed when a file fails its hash
+check. Before decoding, the
+parser also caps the entries (16,384), chunks per file (8,192), chunks in all (262,144) and the
+length of a stored name (4,096 bytes); 1.44.1 has 566 entries, at most 64 chunks per file, 2,098
+chunks and names of at most 146 bytes.
 
 ## Tests
 
@@ -160,7 +191,8 @@ pnpm exec jest --runInBand src/__tests__/unit/bs-downloader.test.ts
 
 The Rust suite uses local HTTP fixtures for authentication, encrypted manifests,
 all chunk formats, corrupt data, cache reuse, repair, concurrency and cancellation.
-Opt-in `live_` tests contact Steam without account credentials. A real authenticated
+Opt-in `live_` tests contact Steam without account credentials. The pin test reads Steam's
+own 1.44.1 manifest from `src/content/tests/steam-client`. A real authenticated
 Beat Saber download, distribution packaging and China connectivity must also be
 checked before release.
 

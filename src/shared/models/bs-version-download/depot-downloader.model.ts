@@ -36,6 +36,7 @@ export enum DepotDownloaderErrorEvent {
     DepotNotFound = "DepotNotFound",
     NotCompleted = "NotCompleted",
     InvalidManifest = "InvalidManifest",
+    UnpinnedManifest = "UnpinnedManifest",
     NoValidKeys = "NoValidKey",
     NoManifestCode = "NoManifestCode",
     _401 = "401",

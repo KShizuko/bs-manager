@@ -1,9 +1,11 @@
 mod format;
 mod manifest_cache;
 mod mirrors;
+mod pin;
 mod verification;
 
 pub use manifest_cache::CachedManifest;
+pub(crate) use pin::is_pinned;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -88,6 +90,9 @@ pub enum ContentError {
     UnsupportedSymlink(String),
     #[error("steam.content.locked")]
     AlreadyDownloading,
+    /// No pin for this depot and manifest, so nothing is fetched or trusted for it.
+    #[error("steam.content.unpinnedManifest")]
+    UnpinnedManifest,
     #[error("{}", crate::message::format("steam.content.io", &[.0.to_string()]))]
     Io(#[from] std::io::Error),
 }
@@ -113,6 +118,9 @@ pub struct ContentClient {
     client: Client,
     #[cfg(test)]
     test_endpoints: HashMap<String, Url>,
+    /// Pins for the test depots, consulted before the built-in table.
+    #[cfg(test)]
+    test_pins: HashMap<(u32, u64), String>,
 }
 
 impl ContentClient {
@@ -121,7 +129,19 @@ impl ContentClient {
             client,
             #[cfg(test)]
             test_endpoints: HashMap::new(),
+            #[cfg(test)]
+            test_pins: HashMap::new(),
         }
+    }
+    /// The digest a manifest must have. Pinned or nothing: without a pin it is refused.
+    fn pin(&self, depot_id: u32, manifest_id: u64) -> Result<String, ContentError> {
+        #[cfg(test)]
+        if let Some(digest) = self.test_pins.get(&(depot_id, manifest_id)) {
+            return Ok(digest.clone());
+        }
+        pin::built_in(depot_id, manifest_id)
+            .map(str::to_owned)
+            .ok_or(ContentError::UnpinnedManifest)
     }
     pub async fn cached_manifest(
         &self,
@@ -130,10 +150,11 @@ impl ContentClient {
         manifest_id: u64,
         key: &[u8; 32],
     ) -> Result<Option<CachedManifest>, ContentError> {
+        let pinned = self.pin(depot_id, manifest_id)?;
         let destination = destination.to_owned();
         let key = *key;
         tokio::task::spawn_blocking(move || {
-            manifest_cache::load(&destination, depot_id, manifest_id, &key)
+            manifest_cache::load(&destination, depot_id, manifest_id, &key, &pinned)
         })
         .await
         .map_err(|_| invalid("steam.content.manifestReadInterrupted"))?
@@ -145,6 +166,7 @@ impl ContentClient {
         progress: impl Fn(DownloadProgress) + Send + Sync + 'static,
     ) -> Result<DownloadSummary, ContentError> {
         cancel.check()?;
+        let pinned = self.pin(plan.depot_id, plan.manifest_id)?;
         let mirrors = Mirrors::new(&plan.servers, plan.authorization)?;
         let reporter = Reporter::new(
             DownloadProgress {
@@ -183,6 +205,7 @@ impl ContentClient {
             let key = plan.depot_key;
             let depot_id = plan.depot_id;
             let manifest_id = plan.manifest_id;
+            let pinned = &pinned;
             let ((manifest, zipped), _) = mirrors
                 .fetch(&manifest_path, Some(&ticket), 0, cancel, |url| async move {
                     let (zipped, received) = self
@@ -190,10 +213,14 @@ impl ContentClient {
                             reporter.update(|status| status.network_bytes += received);
                         })
                         .await?;
+                    let pinned = pinned.clone();
                     let decoded = cancel
                         .spawn_blocking(move || {
                             let manifest_bytes = unpack_zip(&zipped, MAX_MANIFEST_BYTES)?;
                             let manifest = parse_manifest(&manifest_bytes, &key)?;
+                            // A server whose manifest doesn't match the pin counts as a failed
+                            // server, so the request moves on to another one.
+                            pin::check(&manifest.files, &pinned)?;
                             validate_manifest_files(&manifest.files)?;
                             if manifest.depot_id != depot_id || manifest.manifest_id != manifest_id
                             {
@@ -211,6 +238,8 @@ impl ContentClient {
         if manifest.depot_id != plan.depot_id || manifest.manifest_id != plan.manifest_id {
             return Err(invalid("steam.content.manifestDepotMismatch"));
         }
+        // Fetched or cached, nothing is requested or written for a manifest that doesn't match its pin.
+        pin::check(&manifest.files, &pinned)?;
         let total_bytes = manifest.files.iter().map(|file| file.size).sum();
         let total_files = u32::try_from(
             manifest
@@ -284,8 +313,10 @@ impl ContentClient {
                 u64::from(chunk.compressed_size),
                 cancel,
                 |url| async move {
+                    // The body is the encrypted chunk itself, exactly compressed_size bytes; a
+                    // server can't make the downloader buffer more than the manifest promised.
                     let (encrypted, received) = self
-                        .fetch(url, MAX_CHUNK_BYTES, cancel, |received| {
+                        .fetch(url, chunk.compressed_size as usize, cancel, |received| {
                             reporter.update(|status| status.network_bytes += received);
                         })
                         .await?;
@@ -448,10 +479,6 @@ impl DiskInstall {
         let root = fs::canonicalize(&self.destination)?;
         // A per-destination lock also prevents conflicting depots from being installed together.
         let _lock = install::lock_engine(&root)?.ok_or(ContentError::AlreadyDownloading)?;
-        if let Some(archive) = self.archive.take() {
-            self.cancel.check()?;
-            manifest_cache::store(&root, self.depot_id, self.manifest_id, &archive)?;
-        }
         let pending = Path::new(PARTIAL_DIRECTORY).join("pending.json");
         let identity = serde_json::json!({ "depot": self.depot_id.to_string(), "manifest": self.manifest_id.to_string() });
         install::write_cached_file(&root, &pending, identity.to_string().as_bytes())?;
@@ -557,9 +584,15 @@ impl DiskInstall {
             .zip(&final_scan.valid)
             .any(|(file, valid)| !file.is_directory() && !valid)
         {
+            self.forget_manifest(&root);
             return Err(invalid("steam.content.installedHashMismatch"));
         }
         self.cancel.check()?;
+        // The manifest is cached only for an installation that verified in full: a failed run never
+        // writes the cache, and a hash mismatch also removes an existing one.
+        if let Some(archive) = self.archive.take() {
+            manifest_cache::store(&root, self.depot_id, self.manifest_id, &archive)?;
+        }
         fs::remove_file(checked_file_path(&root, &pending)?)?;
         Ok(reused_bytes)
     }
@@ -669,6 +702,7 @@ impl DiskInstall {
         partial.sync_all()?;
         drop(partial);
         if hashed != present.len() || hasher.finalize()[..] != file.sha {
+            self.forget_manifest(root);
             return Err(invalid("steam.content.assembledHashMismatch"));
         }
         apply_permissions(&partial_path, is_executable(file))?;
@@ -683,6 +717,13 @@ impl DiskInstall {
         }
         self.reporter.update(|status| status.completed_files += 1);
         Ok(reused_bytes)
+    }
+
+    /// Drops the cached manifest of an installation that failed its hash checks, so the next run
+    /// fetches the manifest again instead of reusing it. Best effort: the hash mismatch is the error
+    /// to report, and a cache that stays is still checked against the pin when it is loaded.
+    fn forget_manifest(&self, root: &Path) {
+        let _ = manifest_cache::remove(root, self.depot_id, self.manifest_id);
     }
 }
 
@@ -722,6 +763,7 @@ fn validate_manifest_files(files: &[ManifestFile]) -> Result<(), ContentError> {
             if chunk.sha.len() != 20
                 || chunk.original_size == 0
                 || chunk.original_size as usize > MAX_CHUNK_BYTES
+                || chunk.compressed_size == 0
                 || chunk.compressed_size as usize > MAX_CHUNK_BYTES
                 || chunk.offset != offset
             {

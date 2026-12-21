@@ -465,6 +465,7 @@
                         "DepotNotFound": "Unable to download Beat Saber 😥 try again later 😕",
                         "NotCompleted": "The download could not complete ¯\\_(ツ)_/¯",
                         "InvalidManifest": "Unable to download Beat Saber 😥 try again later 😕",
+                        "UnpinnedManifest": "This Beat Saber version can't be downloaded or verified: BSManager has no verified fingerprint for it yet.",
                         "NoValidKey": "Unable to download Beat Saber 😥 try again later 😕",
                         "NoManifestCode": "Unable to download Beat Saber 😥 try again later 😕",
                         "Unknown": "An unknown error occurred ¯\\_(ツ)_/¯",
