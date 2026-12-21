@@ -197,6 +197,34 @@ describe("BSLocalVersionService version folder confinement", () => {
         await expect(stat(path.join(documentsDirectory, "metadata.config"))).rejects.toMatchObject({ code: "ENOENT" });
     });
 
+    it("resolves parallel IPC arguments with one scan, and parallel scans write one metadata id", async () => {
+        const inside = path.join(versionsDirectory, "1.40.8");
+        await mkdir(path.join(inside, "Beat Saber_Data"), { recursive: true });
+        await writeFile(path.join(inside, "Beat Saber_Data", "globalgamemanagers"), "\0 1.40.8_7400\n", "utf-8");
+
+        const scanInternals = service as unknown as Record<string, unknown>;
+        scanInternals.oculusService = { tryGetGameFolder: jest.fn().mockResolvedValue(null) };
+        scanInternals.versionLibService = { getCachedVersions: jest.fn().mockResolvedValue([{ BSVersion: "1.40.8" }]) };
+        scanInternals.configService = { get: jest.fn(() => []), set: jest.fn() };
+        scanInternals._loadedVersions$ = new Subject<BSVersion[]>();
+        // Object.create skips the field initializers.
+        scanInternals.resolveCacheGeneration = 0;
+
+        const scans = await Promise.all([service.getInstalledVersions(), service.getInstalledVersions()]);
+        const ids = scans.flat().map(version => version.metadata.id);
+        expect(new Set(ids).size).toBe(1);
+        expect(JSON.parse(await readFile(path.join(inside, "metadata.config"), "utf-8")).id).toBe(ids[0]);
+
+        const scan = jest.spyOn(service, "getInstalledVersions");
+        service.forgetResolveCache();
+        const resolved = await Promise.all([1, 2, 3].map(() => service.resolveInstalledVersion({ BSVersion: "1.40.8", path: "/home/user" })));
+
+        expect(scan).toHaveBeenCalledTimes(1);
+        expect(resolved.map(version => version.path)).toEqual([inside, inside, inside]);
+        await expect(service.resolveInstalledVersion({ BSVersion: "1.40.8", name: "../.." })).rejects.toMatchObject({ code: "VersionNotFound" });
+        expect(scan).toHaveBeenCalledTimes(1);
+    });
+
     it("keeps refusing to uninstall the Steam version", async () => {
         await expect(service.deleteVersion({ BSVersion: "1.40.8", steam: true })).rejects.toMatchObject({ code: "CantDeleteOfficialVersion" });
         expect(internals.steamService.getGameFolder).not.toHaveBeenCalled();

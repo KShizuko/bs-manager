@@ -19,7 +19,10 @@ import crypto from "crypto";
 import { StaticConfigurationService } from "./static-configuration.service";
 import { bsVersionTokenPattern, parseBSVersionCatalogEntry } from "../helpers/bs-version-catalog.helpers";
 import { resolveVersionFolder } from "../helpers/version-folder.helpers";
+import { findInstalledVersion } from "../helpers/ipc-arguments.helpers";
 
+// Concurrent scans of a folder without metadata must not each write a different id (by folder path).
+const pendingMetadataInits = new Map<string, Promise<BSVersionMetadata>>();
 
 export class BSLocalVersionService {
     private static instance: BSLocalVersionService;
@@ -34,6 +37,13 @@ export class BSLocalVersionService {
     private readonly configService: ConfigurationService;
     private readonly staticConfig: StaticConfigurationService;
     private readonly _loadedVersions$: Subject<BSVersion[]>;
+
+    // IPC handlers resolve every version argument against the installed list. A scan reads every
+    // version's globalgamemanagers, so concurrent and quick successive resolutions share one.
+    private static readonly RESOLVE_CACHE_MS = 2000;
+    // `at` is set when the scan has finished.
+    private resolveCache: { at?: number; versions: Promise<BSVersion[]> } | null = null;
+    private resolveCacheGeneration = 0;
 
     public static getInstance(): BSLocalVersionService {
         if (!BSLocalVersionService.instance) {
@@ -133,7 +143,16 @@ export class BSLocalVersionService {
 
         // Will be removed in future version. It just to prepare future features
         if(!metadata?.id){
-            metadata = await this.initVersionMetadata(folderVersion, metadata ?? { store: BsStore.STEAM });
+            let init = pendingMetadataInits.get(bsPath);
+            if(!init){
+                const missing = metadata;
+                // Read again inside the lock: another scan may have written it since our read.
+                init = this.getAllVersionMetadata(folderVersion)
+                    .then(current => (current?.id ? current : this.initVersionMetadata(folderVersion, missing ?? { store: BsStore.STEAM })))
+                    .finally(() => pendingMetadataInits.delete(bsPath));
+                pendingMetadataInits.set(bsPath, init);
+            }
+            metadata = await init;
         }
         folderVersion.metadata = metadata;
 
@@ -276,6 +295,7 @@ export class BSLocalVersionService {
 
     public async getInstalledVersions(): Promise<BSVersion[]> {
         const versions: BSVersion[] = [];
+        const generation = this.resolveCacheGeneration;
 
         const steamVersion = await this.getSteamVersion().catch(e => {
             log.error("Unable to get original Steam version", e);
@@ -325,7 +345,56 @@ export class BSLocalVersionService {
 
         this._loadedVersions$.next(versions);
 
+        // The freshest list, e.g. the renderer's refresh after a download, serves later resolutions,
+        // unless the folders changed while it was scanned.
+        if(generation === this.resolveCacheGeneration){
+            this.resolveCache = { at: Date.now(), versions: Promise.resolve([...versions]) };
+        }
+
         return versions;
+    }
+
+    private installedVersionsForResolve(): Promise<BSVersion[]> {
+        const cached = this.resolveCache;
+        // A running scan is shared however long it takes; a finished one serves for RESOLVE_CACHE_MS.
+        if(cached && (cached.at === undefined || Date.now() - cached.at <= BSLocalVersionService.RESOLVE_CACHE_MS)){
+            return cached.versions;
+        }
+
+        const entry: { at?: number; versions: Promise<BSVersion[]> } = { versions: null };
+        entry.versions = this.getInstalledVersions().then(list => {
+            entry.at = Date.now();
+            return [...list];
+        });
+        this.resolveCache = entry;
+        entry.versions.catch(() => {
+            if(this.resolveCache === entry){ this.resolveCache = null; }
+        });
+        return entry.versions;
+    }
+
+    /**
+     * Called after every change to the version folders (uninstall, rename, clone, import, download,
+     * installation folder moved), so no resolution sees the old list.
+     */
+    public forgetResolveCache(): void {
+        this.resolveCacheGeneration++;
+        this.resolveCache = null;
+    }
+
+    /**
+     * Main's own entry for the installed version an IPC argument refers to (see findInstalledVersion),
+     * so IPC handlers never act on the renderer's object. Throws VersionNotFound otherwise.
+     */
+    public async resolveInstalledVersion(requested: unknown): Promise<BSVersion> {
+        const version = findInstalledVersion(requested, await this.installedVersionsForResolve());
+        if(!version){ throw new CustomError("Version not found", "VersionNotFound"); }
+        return version;
+    }
+
+    /** Like resolveInstalledVersion, but no version (null or undefined) means the shared content. */
+    public async resolveOptionalInstalledVersion(requested: unknown): Promise<BSVersion | undefined> {
+        return requested === undefined || requested === null ? undefined : this.resolveInstalledVersion(requested);
     }
 
     public async deleteVersion(version: BSVersion): Promise<void>{
@@ -333,7 +402,7 @@ export class BSLocalVersionService {
         const versionFolder = await this.getVersionPath(version);
         if(!(await pathExists(versionFolder))){ throw new CustomError("Version not found", "VersionNotFound"); }
 
-        return deleteFolder(versionFolder);
+        return deleteFolder(versionFolder).finally(() => this.forgetResolveCache());
     }
 
     public async editVersion(version: BSVersion, name: string, color: string): Promise<BSVersion>{
@@ -348,6 +417,7 @@ export class BSLocalVersionService {
             this.deleteCustomVersion(version);
             this.addCustomVersion(editedVersion);
             this.updateLastVersionLaunched(version, editedVersion);
+            this.forgetResolveCache();
             return editedVersion;
         }
 
@@ -359,8 +429,10 @@ export class BSLocalVersionService {
             this.deleteCustomVersion(version);
             this.addCustomVersion(editedVersion);
             this.updateLastVersionLaunched(version, editedVersion);
+            this.forgetResolveCache();
             return editedVersion;
         }).catch((err: Error) => {
+            this.forgetResolveCache();
             log.error("edit version error", err, version, name, color);
             throw CustomError.fromError(err, "CantRename");
         });
@@ -384,8 +456,11 @@ export class BSLocalVersionService {
 
         return copyDirectoryWithJunctions(originPath, newPath).then(() => {
             this.addCustomVersion(cloneVersion);
+            this.forgetResolveCache();
             return cloneVersion;
         }).catch((err: Error) => {
+            // A partial copy may be in the versions directory.
+            this.forgetResolveCache();
             log.error("Error occured while cloning the version", err, version, name, color);
             throw CustomError.fromError(err, "CantClone");
         })
@@ -413,8 +488,11 @@ export class BSLocalVersionService {
                 return throwError(() => err);
             }),
             finalize(async () => {
-                if(failed){ return; }
-                await this.initVersionMetadata(versionDest.version, { store });
+                if(!failed){
+                    await this.initVersionMetadata(versionDest.version, { store });
+                }
+                // Also after a failure: a partial copy may be in the versions directory.
+                this.forgetResolveCache();
             })
         );
     }

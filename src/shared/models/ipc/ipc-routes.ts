@@ -139,7 +139,8 @@ export interface IpcChannelMapping {
     /* ** os-controls-ipcs ** */
     "new-window": { request: string, response: void };
     "open-dialog": { request: OpenDialogOptions, response: OpenDialogReturnValue };
-    "choose-folder": { request: { defaultPath?: string, parent?: "home", showHidden?: boolean }, response: OpenDialogReturnValue };
+    // purpose: main lets an export write to, or import-version copy from, the picked folder once
+    "choose-folder": { request: { defaultPath?: string, parent?: "home", showHidden?: boolean, purpose?: "export" | "import-version" }, response: OpenDialogReturnValue };
     "choose-file": { request: string, response: OpenDialogReturnValue }
     "choose-image": { request: { multiple?: boolean, base64?: boolean }, response: string[] }
     "window.progression": { request: number, response: void };

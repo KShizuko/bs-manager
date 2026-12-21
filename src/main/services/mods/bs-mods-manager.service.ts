@@ -12,6 +12,7 @@ import { sToMs } from "../../../shared/helpers/time.helpers";
 import { copyFile, ensureDir, pathExistsSync, readdirSync, readFile, writeFile } from "fs-extra";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { popElement } from "shared/helpers/array.helpers";
+import { resolveRelativeFolder } from "main/helpers/ipc-arguments.helpers";
 import { getVersionName } from "shared/helpers/bs-version.helpers";
 import { LinuxService } from "../linux.service";
 import { tryit } from "shared/helpers/error.helpers";
@@ -384,9 +385,14 @@ export class BsModsManagerService {
 
         await this.executeIPA(version, ["--revert", "-n"]);
 
-        const promises = mod.version.contentHashes.map(content => {
-            const file = content.path.replaceAll("IPA/", "").replaceAll("Data", "Beat Saber_Data");
-            return deleteFile(path.join(verionPath, file)).catch(err => {
+        const promises = mod.version.contentHashes.map(async content => {
+            const file = typeof content.path === "string" ? content.path.replaceAll("IPA/", "").replaceAll("Data", "Beat Saber_Data") : undefined;
+            const target = await this.confinedModFile(verionPath, file);
+            if (!target) {
+                log.warn("BSIPA file path refused, or its folder is missing:", file);
+                return;
+            }
+            return deleteFile(target).catch(err => {
                 log.info("Unable to delete IPA file, likely because it has been removed by the --revert command. Here is the error:", err);
             });
         });
@@ -400,24 +406,35 @@ export class BsModsManagerService {
         }
 
         const versionPath = await this.bsLocalService.getVersionPath(version);
+        const confined = (relativePath: unknown) => this.confinedModFile(versionPath, relativePath);
 
         const promises: Promise<void>[] = mod.version.contentHashes.map(async content => {
-            const modPath = path.join(versionPath, content.path);
-            if (pathExistsSync(modPath)) {
+            // Not path.join, which would fold a ".." of content.path away before the check.
+            const [modPath, pendingPath] = await Promise.all([confined(content.path), confined(`IPA/Pending/${content.path}`)]);
+
+            if (modPath && pathExistsSync(modPath)) {
                 log.info("Deleting mod", modPath);
                 await deleteFile(modPath);
             }
 
-            const pendingPath = path.join(versionPath, "IPA", "Pending", content.path);
-            if (pathExistsSync(pendingPath)) {
+            if (pendingPath && pathExistsSync(pendingPath)) {
                 log.info("Deleting pending mod", pendingPath);
                 return deleteFile(pendingPath);
             }
 
-            log.warn("Mod file not found in", versionPath, "or pending folder", pendingPath);
+            log.warn("Mod file not found, or its path refused, in", versionPath, "or its pending folder:", content.path);
         });
 
         await Promise.all(promises);
+    }
+
+    /**
+     * contentHashes paths come from BeatMods: a path that is absolute, has "..", or whose real parent
+     * folder is outside the version folder is never deleted (null: skip it).
+     */
+    private async confinedModFile(versionPath: string, relativePath: unknown): Promise<string | null> {
+        const relative = await resolveRelativeFolder(versionPath, relativePath).catch((): null => null);
+        return relative && path.join(versionPath, relative);
     }
 
     /** Installed BSIPA version, else the one BeatMods offers for this game version. */

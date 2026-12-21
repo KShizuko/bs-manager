@@ -155,7 +155,7 @@ export const LocalPlaylistsListPanel = forwardRef<LocalPlaylistsListRef, Props>(
             const { exitCode, data: exportMaps } = await modals.openModal(ExportPlaylistModal, { data: toExport });
             if(exitCode !== ModalExitCode.COMPLETED){ return; }
 
-            const folderRes = await lastValueFrom(ipc.sendV2("choose-folder"));
+            const folderRes = await lastValueFrom(ipc.sendV2("choose-folder", { purpose: "export" }));
             if(!folderRes || folderRes.canceled || !folderRes.filePaths?.length){ return; }
 
             const mapsToExport = exportMaps ? (

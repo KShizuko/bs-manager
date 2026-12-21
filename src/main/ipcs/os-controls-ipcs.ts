@@ -1,16 +1,27 @@
 import { shell, dialog, app, BrowserWindow, OpenDialogOptions } from "electron";
 import { NotificationService } from "../services/notification.service";
 import { IpcService } from "../services/ipc.service";
-import { from, of } from "rxjs";
+import { from, of, throwError } from "rxjs";
 import { readFileSync } from "fs-extra";
 import log from "electron-log";
 import path from "path";
+import { DIALOG_PURPOSES, dialogChoices, invalidIpcArgument, isHttpsUrl, resolvePathInRoots } from "../helpers/ipc-arguments.helpers";
+import { BSLocalVersionService } from "../services/bs-local-version.service";
+import { InstallationLocationService } from "../services/installation-location.service";
 
 // TODO IMPROVE WINDOW CONTROL BY USING WINDOW SERVICE
 
 const ipc = IpcService.getInstance();
 
 ipc.on("new-window", (args, reply) => {
+    // Links come from mod authors (BeatMods gitUrl) and other remote data, and openExternal hands
+    // other schemes (file:, smb:, steam:...) to local handlers. The log names only the scheme.
+    if (!isHttpsUrl(args)) {
+        const scheme = typeof args === "string" ? /^([a-z][a-z0-9+.-]{0,31}):/i.exec(args)?.[1]?.toLowerCase() : undefined;
+        log.warn("Refused to open a non-https link externally", scheme ? `(scheme ${scheme})` : "(not a URL)");
+        reply(throwError(() => invalidIpcArgument("url")));
+        return;
+    }
     reply(from(shell.openExternal(args)));
 });
 
@@ -33,7 +44,12 @@ ipc.on("choose-folder", (args, reply) => {
         options.defaultPath = path.join(app.getPath(args.parent), options.defaultPath);
     }
 
-    reply(from(dialog.showOpenDialog(options)));
+    // A folder chosen for an export or a version import may be used for that once (dialogChoices).
+    const purpose = DIALOG_PURPOSES.find(allowed => allowed === args?.purpose);
+    reply(from(dialog.showOpenDialog(options).then(res => {
+        if (!res.canceled && purpose) { dialogChoices.remember(res.filePaths ?? [], purpose); }
+        return res;
+    })));
 });
 
 ipc.on("choose-file", async (args, reply) => {
@@ -50,6 +66,8 @@ ipc.on("save-file", (args, reply) => {
         if (res.canceled || !res.filePath) {
             throw new Error("No file path selected");
         }
+        // Exports write only to a file the user chose here.
+        dialogChoices.remember([res.filePath], "export");
         return res.filePath;
     })));
 });
@@ -68,7 +86,14 @@ ipc.on("notify-system", (args, reply) => {
 });
 
 ipc.on("view-path-in-explorer", (args, reply) => {
-    reply(of(shell.showItemInFolder(args)));
+    // Shows only entries inside the installation folder or an installed version's folder.
+    reply(from((async () => {
+        const versions = BSLocalVersionService.getInstance();
+        const installed = await versions.getInstalledVersions();
+        const versionFolders = await Promise.all(installed.map(version => versions.getVersionPath(version).catch((): string => null)));
+        const shown = await resolvePathInRoots(args, [InstallationLocationService.getInstance().installationDirectory(), ...versionFolders], "any");
+        shell.showItemInFolder(shown);
+    })()));
 });
 
 ipc.on("choose-image", (args, reply) => {

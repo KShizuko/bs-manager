@@ -14,6 +14,9 @@ import { session } from "electron";
 import { WindowManagerService } from "../window-manager.service";
 import { addFilterStringLog } from "../../main";
 import { MetaAuthErrorCodes } from "shared/models/bs-version-download/oculus-download.model";
+import { BSVersionLibService } from "../bs-version-lib.service";
+import { invalidIpcArgument } from "../../helpers/ipc-arguments.helpers";
+import { resolveDownloadVersion } from "./download-version";
 
 export class BsOculusDownloaderService {
 
@@ -29,10 +32,12 @@ export class BsOculusDownloaderService {
 
     private readonly oculusDownloader: OculusDownloader;
     private readonly versions: BSLocalVersionService;
+    private readonly versionsLib: BSVersionLibService;
     private readonly windows: WindowManagerService;
 
     private constructor() {
         this.versions = BSLocalVersionService.getInstance();
+        this.versionsLib = BSVersionLibService.getInstance();
         this.windows = WindowManagerService.getInstance();
         this.oculusDownloader = new OculusDownloader();
     }
@@ -106,13 +111,23 @@ export class BsOculusDownloaderService {
 
         let downloadVersion: BSVersion
 
-        return of(downloadInfo.token).pipe(
+        return of(downloadInfo?.token).pipe(
             switchMap(async token => {
+                if(typeof token !== "string"){ throw invalidIpcArgument("token"); }
                 isOculusTokenValid(token, log.info); // Log token validity
-                if(!downloadInfo.isVerification){
-                    return this.createDownloadVersion(downloadInfo.bsVersion).then(({version, dest}) => ({token, version, dest}))
+
+                // The request comes from the renderer: main resolves the binary id and the folder itself.
+                const isVerification = downloadInfo.isVerification === true;
+                const bsVersion = await resolveDownloadVersion(downloadInfo.bsVersion, isVerification, {
+                    catalogEntry: version => this.versionsLib.getVersionDetails(version),
+                    installedVersions: () => this.versions.getInstalledVersions(),
+                });
+                if(!bsVersion.OculusBinaryId){ throw new CustomError("No Oculus binary for this version", "NoOculusBinary"); }
+
+                if(!isVerification){
+                    return this.createDownloadVersion(bsVersion).then(({version, dest}) => ({token, version, dest}))
                 }
-                return this.versions.getVersionPath(downloadInfo.bsVersion).then(path => ({token, version: downloadInfo.bsVersion, dest: path}));
+                return this.versions.getVersionPath(bsVersion).then(path => ({token, version: bsVersion, dest: path}));
             }),
             switchMap(({token, version, dest}) => {
                 downloadVersion = version;
@@ -120,7 +135,7 @@ export class BsOculusDownloaderService {
                     progress => ({...progress, data: version})
                 ));
             }),
-            finalize(() => downloadVersion && this.versions.initVersionMetadata(downloadVersion, { store: BsStore.OCULUS })),
+            finalize(() => downloadVersion && this.versions.initVersionMetadata(downloadVersion, { store: BsStore.OCULUS }).then(() => this.versions.forgetResolveCache())),
             finalize(() => this.oculusDownloader.stopDownload())
         );
     }

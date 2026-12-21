@@ -17,18 +17,12 @@ import { BSVersion } from "shared/bs-version.interface";
 import { NotificationService } from "renderer/services/notification.service";
 import { BasicModal } from "../basic-modal.component";
 import BeatConflict from "../../../../../assets/images/apngs/beat-conflict.png";
+import { isShareableVersionFolder } from "shared/constants";
 
 const SHARED_FOLDERS_KEY = "default-shared-folders";
+// Folders main refuses to link are refused here with the same check (isShareableVersionFolder); these
+// only ask for a confirmation.
 const SHARED_FOLDER_BLACKLIST = {
-    error: [
-        ".DepotDownloader",
-        ".bs-download",
-        "Beat Saber_Data",
-        "IPA",
-        "Libs",
-        "Plugins",
-        "MonoBleedingEdge",
-    ],
     warn: [
         "DLC",
         "Logs",
@@ -146,7 +140,7 @@ function AddFolderButton({
             return;
         }
 
-        if (SHARED_FOLDER_BLACKLIST.error.includes(relativeFolder)) {
+        if (!isShareableVersionFolder(relativeFolder)) {
             notification.notifyError({
                 title: "notifications.shared-folder.adding-error.title",
                 desc: t.text("notifications.shared-folder.adding-error.msg", {

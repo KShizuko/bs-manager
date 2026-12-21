@@ -152,7 +152,8 @@ export function BsVersionItem(props: { version: BSVersion }) {
 
     const menuItems: VersionContextMenuItem[] = [
         { text: "pages.version-viewer.dropdown.open-folder", icon: "folder", onClick: openFolder },
-        { text: "pages.version-viewer.dropdown.verify-files", icon: "task", onClick: verifyFiles },
+        // Main refuses to verify official installs (their store verifies them)
+        ...(!props.version.steam && !props.version.oculus ? [{ text: "pages.version-viewer.dropdown.verify-files", icon: "task" as const, onClick: verifyFiles }] : []),
         ...(!props.version.steam && !props.version.oculus ? [{
             text: "pages.version-viewer.dropdown.edit",
             icon: "edit" as const,

@@ -218,7 +218,7 @@ export class BSVersionManagerService {
 
                 const store = resModal.data;
 
-                const folderRes = await lastValueFrom(this.ipcService.sendV2("choose-folder"));
+                const folderRes = await lastValueFrom(this.ipcService.sendV2("choose-folder", { purpose: "import-version" }));
                 if(!folderRes || folderRes.canceled || !folderRes.filePaths?.length){
                     return;
                 }

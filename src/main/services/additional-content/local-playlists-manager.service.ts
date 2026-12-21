@@ -79,7 +79,7 @@ export class LocalPlaylistsManagerService {
         });
     }
 
-    private async getPlaylistsFolder(version?: BSVersion) {
+    public async getPlaylistsFolder(version?: BSVersion) {
         const rootPath = version ? await this.versions.getVersionPath(version) : this.bsmFs.sharedContentPath();
         const fullPath = path.join(rootPath, this.PLAYLISTS_FOLDER);
 

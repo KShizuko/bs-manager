@@ -163,9 +163,10 @@ export class SteamDownloader {
         const { directory, version } = await this.deps.resolveDestination(request);
         if (run.ended) { return; }
 
-        this.emit(run, { type: "Started", downloadId: run.id, version, isVerification: !!request.isVerification });
+        this.emit(run, { type: "Started", downloadId: run.id, version, isVerification: request.isVerification === true });
 
-        const target: SteamDownloadProcessOptions = { directory, manifest: String(request.bsVersion.BSManifest) };
+        // The manifest of the version main resolved, never the one in the renderer's request.
+        const target: SteamDownloadProcessOptions = { directory, manifest: String(version.BSManifest) };
 
         if (await this.downloadWithRememberedSession(run, target, version) || run.ended) {
             return;

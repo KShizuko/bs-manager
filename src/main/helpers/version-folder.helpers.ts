@@ -22,7 +22,7 @@ export function isValidVersionFolderName(name: unknown): name is string {
     );
 }
 
-function isStrictlyInside(root: string, target: string): boolean {
+export function isStrictlyInside(root: string, target: string): boolean {
     const relative = path.relative(root, target);
     return relative !== "" && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
