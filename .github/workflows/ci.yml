@@ -74,11 +74,14 @@ jobs:
           tar -xJf "$file"
           "./${file%.tar.xz}/install.sh" --prefix="$RUNNER_TEMP/rust" --without=rust-docs --disable-ldconfig
           echo "$RUNNER_TEMP/rust/bin" >> "$GITHUB_PATH"
-          # A fresh cargo home, so no preinstalled registry state or home config is used. Cargo also
-          # reads .cargo/config.toml in every parent of the checkout, and the checkout sits under
-          # $HOME, so a config left in the image's home must stop the build rather than apply.
+          # A fresh cargo home, so no preinstalled registry state or home config is used. Any other
+          # .cargo/config(.toml) from cargo's working directory upwards must stop the build: it could
+          # set a rustc wrapper, linker or flags, or replace the registry. Cargo runs from the checkout
+          # root (cargo test) and from bs-downloader's folder (build-rust-scripts), so the walk starts
+          # at the deeper one and reaches the image's home above the checkout. A cargo run from any
+          # other folder needs the walk to start there too.
           echo "CARGO_HOME=$RUNNER_TEMP/cargo-home" >> "$GITHUB_ENV"
-          dir=$GITHUB_WORKSPACE
+          dir=$GITHUB_WORKSPACE/repo/externals/bs-downloader
           while :; do
             for c in "$dir/.cargo/config" "$dir/.cargo/config.toml"; do
               [ ! -e "$c" ] || { echo "::error::cargo would read $c"; exit 1; }
