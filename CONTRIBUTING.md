@@ -66,7 +66,7 @@ Rust 1.93.1, a C toolchain and CMake are needed for that command. Windows builds
 require the MSVC build tools.
 
 On Linux, run `pnpm run build-rust-scripts` before the first start or build and after
-changing the downloader. Linux CI does this explicitly for each architecture.
+changing the downloader. This fork's CI (`ci.yml`) builds it for arm64, the Steam Frame.
 See the [downloader build instructions](externals/bs-downloader/README.md#build)
 for the musl target and compiler requirements.
 
