@@ -23,7 +23,7 @@ The inherited code doesn't meet all of this yet. Open audit findings include:
 - `bsmanager://` launch links;
 - the raw IPC preload, and shell spawning;
 - the updater, which points at Zagrios' releases;
-- `bs-versions.json` and `patreons.json`, fetched from Zagrios' master;
+- the map search cache (`song_details_cache_v1.gz`), fetched from Zagrios' beat-saber-scraped-maps master;
 - the `allowBuilds` entries, which have no stated reasons yet.
 
 New code must meet the model, and every change moves existing code towards it.

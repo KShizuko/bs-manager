@@ -73,7 +73,7 @@ describe("renderer BSVersionManagerService catalog refresh", () => {
 
         expect(lateCall).toBe(firstCall);
         expect(callsFor(sendV2, "bs-version.get-version-dict")).toEqual([
-            ["bs-version.get-version-dict", { refresh: true }],
+            ["bs-version.get-version-dict"],
         ]);
 
         available.next(METADATA_UPDATED_VERSIONS);

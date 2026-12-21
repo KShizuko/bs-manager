@@ -17,6 +17,8 @@ import { BsStore } from "../../shared/models/bs-store.enum";
 import { CustomError } from "../../shared/models/exceptions/custom-error.class";
 import crypto from "crypto";
 import { StaticConfigurationService } from "./static-configuration.service";
+import { bsVersionTokenPattern, parseBSVersionCatalogEntry } from "../helpers/bs-version-catalog.helpers";
+import { resolveVersionFolder } from "../helpers/version-folder.helpers";
 
 
 export class BSLocalVersionService {
@@ -58,7 +60,10 @@ export class BSLocalVersionService {
             return null;
         }
 
-        const versionsDict = [...(await this.versionLibService.getCachedVersions())].reverse();
+        const versionsDict = [...(await this.versionLibService.getCachedVersions())].reverse().map(version => ({
+            version,
+            pattern: bsVersionTokenPattern(version.BSVersion),
+        }));
 
         let stream: ReadStream;
 
@@ -70,10 +75,13 @@ export class BSLocalVersionService {
             });
 
             for await (const line of rl) {
-                for (const bsVersion of versionsDict) {
-                    if (line.includes(bsVersion.BSVersion)) {
+                for (const { version, pattern } of versionsDict) {
+                    if (pattern.test(line)) {
                         stream.close();
-                        return {...bsVersion};
+                        // The cached catalog is shared, and callers add name, path and store flags to
+                        // the result, so return a fresh copy in which catalog fields can't choose the
+                        // folder or the store.
+                        return parseBSVersionCatalogEntry(version);
                     }
                 }
             }
@@ -207,7 +215,9 @@ export class BSLocalVersionService {
         if(version.steam){ return this.steamService.getGameFolder(BS_APP_ID, "Beat Saber") }
         if(version.oculus){ return this.oculusService.tryGetGameFolder([OCULUS_BS_DIR, OCULUS_BS_BACKUP_DIR]); }
 
-        return path.join(
+        // Throws InvalidVersionFolder for a name that could leave the versions directory, so a
+        // hostile name can't be deleted, renamed, written to or opened outside it.
+        return resolveVersionFolder(
             this.installLocationService.versionsDirectory(),
             this.getVersionFolder(version)
         );
@@ -227,7 +237,9 @@ export class BSLocalVersionService {
         for(const folder of versionFolders){
             const stats = await lstat(folder);
             if(stats.ino === version.ino){
-                return folder;
+                // The listing includes links to folders, so the match must stay inside the
+                // versions directory as well.
+                return resolveVersionFolder(this.installLocationService.versionsDirectory(), path.basename(folder));
             }
         }
 
@@ -291,6 +303,14 @@ export class BSLocalVersionService {
         log.info("Finded versions folders", folderInInstallation);
 
         for (const f of folderInInstallation) {
+
+            // Checked before the folder is read: one whose name or link target leaves the versions
+            // directory is never read, written to (metadata) or listed.
+            const confined = await resolveVersionFolder(this.installLocationService.versionsDirectory(), path.basename(f)).then(() => true, e => {
+                log.warn("Ignoring version folder outside the versions directory", f, e);
+                return false;
+            });
+            if(!confined){ continue; }
 
             const version = await this.getVersionOfBSFolder(f).catch(e => {
                 log.error("unable to get version of folder", f, e);

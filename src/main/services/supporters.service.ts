@@ -1,13 +1,11 @@
-import { writeFileSync } from "fs";
 import { readJSON } from "fs-extra";
 import path from "path";
+import log from "electron-log";
 import { Supporter } from "shared/models/supporters/supporter.interface";
 import { UtilsService } from "./utils.service";
-import { RequestService } from "./request.service";
-import { allSettled } from "../../shared/helpers/promise.helpers";
 
+// Only the supporters list bundled with the release is shown: remote JSON is not fetched at runtime.
 export class SupportersService {
-    private readonly PATREONS_URL = "https://raw.githubusercontent.com/Zagrios/bs-manager/master/assets/jsons/patreons.json";
     private readonly PATREONS_FILE = "patreons.json";
 
     private static instance: SupportersService;
@@ -15,7 +13,6 @@ export class SupportersService {
     private cache: Supporter[];
 
     private readonly utilsService: UtilsService;
-    private readonly requestService: RequestService;
 
     public static getInstance(): SupportersService {
         if (!SupportersService.instance) {
@@ -26,16 +23,6 @@ export class SupportersService {
 
     private constructor() {
         this.utilsService = UtilsService.getInstance();
-        this.requestService = RequestService.getInstance();
-    }
-
-    private async updateLocalSupporters(supporters: Supporter[]): Promise<void> {
-        const patreonsPath = path.join(this.utilsService.getAssestsJsonsPath(), this.PATREONS_FILE);
-        writeFileSync(patreonsPath, JSON.stringify(supporters, null, "\t"), { encoding: "utf-8", flag: "w" });
-    }
-
-    private getRemoteSupporters(): Promise<Supporter[]> {
-        return this.requestService.getJSON<Supporter[]>(this.PATREONS_URL).then(res => res.data);
     }
 
     private async getLocalSupporters(): Promise<Supporter[]> {
@@ -48,15 +35,10 @@ export class SupportersService {
             return this.cache;
         }
 
-        const [localVersions, remoteVersions] = await allSettled([this.getLocalSupporters(), this.getRemoteSupporters()], { keepStructure: true });
-
-        const supporters = remoteVersions?.length ? remoteVersions : localVersions;
-
-        if (!!remoteVersions && remoteVersions.length) {
-            this.updateLocalSupporters(remoteVersions);
-        }
-
-        this.cache = supporters;
+        this.cache = await this.getLocalSupporters().catch((error): Supporter[] => {
+            log.error("Unable to load the bundled supporters list", error);
+            return [];
+        });
         return this.cache;
     }
 

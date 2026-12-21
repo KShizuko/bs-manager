@@ -58,7 +58,7 @@ export class BSVersionManagerService {
         let previousVersions: BSVersion[] | null = null;
 
         const refreshPromise = lastValueFrom(
-            this.ipcService.sendV2("bs-version.get-version-dict", { refresh: true }).pipe(
+            this.ipcService.sendV2("bs-version.get-version-dict").pipe(
                 tap(versions => {
                     this.availableVersions$.next(versions);
 

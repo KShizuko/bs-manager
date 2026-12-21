@@ -118,7 +118,11 @@ command in the version's **Launch** tab. Don't set it on a native ARM64 version.
 ## Update or remove
 
 - **Update:** run the install command again. BSManager marks itself as **outdated** in its title bar
-  when a new version is out, but it can't update itself yet.
+  when a new version is out, but it can't update itself yet. The list of Beat Saber versions comes
+  with BSManager: a game version newer than that list is neither offered for download nor
+  recognised (not even Steam's own copy after a Steam update) until you update BSManager.
+- **Versions folder:** keep every Beat Saber version inside BSManager's versions folder. BSManager
+  ignores a version folder that is a symlink pointing outside it.
 - **Remove:**
   ```sh
   curl -fsSL https://github.com/DaVarga/bs-manager/releases/latest/download/install.sh | bash -s -- --uninstall
