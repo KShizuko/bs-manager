@@ -120,9 +120,24 @@ mild; for stronger foveation add `FDM_DEBUG=enable,hi %command%` as launch comma
 `FDM_DEBUG=enable VK_INSTANCE_LAYERS=VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection %command%` as launch
 command in the version's **Launch** tab. Don't set it on a native ARM64 version.
 
-A launch command only applies when you start the version from BSManager. Shortcuts that BSManager
-creates (gear menu → **Create a shortcut**, also as a Steam library entry) keep only the launch
-options you tick, not a launch command.
+BSManager saves the launch command for each version, and the **Launch** tab shows the saved one of
+the version you select. The saved command is the text in the field followed by the custom launch
+options you have ticked. When you press **Launch** and that command is new or changed, BSManager
+shows it in its own dialog first and saves it only if you choose **Save**: once per version, and again
+after you decline. Clearing it needs no confirmation. The version then always starts with the saved
+command: from the **Launch** button, a double click in the version list, and shortcuts that BSManager
+creates (gear menu → **Create a shortcut**, also as a Steam library entry). So ticked custom launch
+options apply to double clicks and shortcuts too, once saved via **Launch**. A shortcut itself holds only the version and the
+launch options you tick, so it picks up a command you change later. A launch command typed before
+this version of BSManager isn't carried over; type it again. On Windows, a launch as administrator
+starts the game without the launch command, as before.
+
+BSManager runs the launch command without a shell, so it supports only this much: `NAME=value`
+settings at the start, an optional program (such as `gamemoderun` or `gamescope … --`) and its
+arguments, and `%command%` as a word of its own for where the game goes (without it, the words become
+arguments of the game). Words are separated by spaces; `'…'` or `"…"` keep spaces inside one word.
+Everything else is passed as written: no `$VAR` or `~` expansion, no `$(…)` or backticks, no
+backslash escapes, and no `|`, `;`, `&&` or `>`.
 
 ## Shortcuts from older versions
 

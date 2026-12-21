@@ -67,7 +67,7 @@ describe("Test os.helpers bsmSpawn", () => {
             args: ["folder1", "folder2"],
         });
         expect(spawnSpy).toHaveBeenCalledTimes(1);
-        expect(spawnSpy).toHaveBeenCalledWith("cd folder1 folder2", expect.anything());
+        expect(spawnSpy).toHaveBeenCalledWith("cd", ["folder1", "folder2"], expect.objectContaining({ shell: false }));
 
         expect(logSpy).toHaveBeenCalledTimes(0);
     });
@@ -78,27 +78,25 @@ describe("Test os.helpers bsmSpawn", () => {
             log: BsmShellLog.Command,
         });
         expect(spawnSpy).toHaveBeenCalledTimes(1);
-        expect(spawnSpy).toHaveBeenCalledWith("mkdir new_folder", expect.anything());
+        expect(spawnSpy).toHaveBeenCalledWith("mkdir", ["new_folder"], expect.anything());
 
         expect(logSpy).toHaveBeenCalledTimes(1);
     });
 
     it("Complex spawn command call (Mods install)", () => {
-        bsmSpawn(`"./BSIPA.exe" "./Beat Saber.exe" -n`, {
+        bsmSpawn("./BSIPA.exe", {
+            args: ["./Beat Saber.exe", "-n"],
             log: BsmShellLog.Command,
         });
 
         expect(spawnSpy).toHaveBeenCalledTimes(1);
-        expect(spawnSpy).toHaveBeenCalledWith(
-            `"./BSIPA.exe" "./Beat Saber.exe" -n`,
-            expect.anything()
-        );
+        expect(spawnSpy).toHaveBeenCalledWith("./BSIPA.exe", ["./Beat Saber.exe", "-n"], expect.anything());
 
         expect(logSpy).toHaveBeenCalledTimes(1);
     });
 
     it("Complex spawn command call (BS launch)", () => {
-        bsmSpawn(`"./Beat Saber.exe"`, {
+        bsmSpawn("./Beat Saber.exe", {
             args: ["--no-yeet", "fpfc"],
             options: {
                 cwd: "/",
@@ -110,15 +108,30 @@ describe("Test os.helpers bsmSpawn", () => {
 
         expect(spawnSpy).toHaveBeenCalledTimes(1);
         expect(spawnSpy).toHaveBeenCalledWith(
-            `"./Beat Saber.exe" --no-yeet fpfc`,
+            "./Beat Saber.exe",
+            ["--no-yeet", "fpfc"],
             expect.objectContaining({
                 cwd: "/",
                 detached: true,
                 env: BS_ENV,
+                shell: false,
             })
         );
 
         expect(logSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("never uses a shell, even when a caller asks for one", () => {
+        bsmSpawn("./Beat Saber.exe", { options: { shell: true } });
+
+        expect(spawnSpy).toHaveBeenCalledWith("./Beat Saber.exe", [], expect.objectContaining({ shell: false }));
+    });
+
+    it("passes arguments with shell syntax literally, one argument each", () => {
+        const hostileArgs = ["/games/$(touch pwned)/Beat Saber.exe", "`id`", "\"quoted\" 'single'", "a b; c | d && e > f", "$HOME"];
+        bsmSpawn("/proton/$(id)/proton", { args: hostileArgs });
+
+        expect(spawnSpy).toHaveBeenCalledWith("/proton/$(id)/proton", hostileArgs, expect.objectContaining({ shell: false }));
     });
 
     ifIt(IS_LINUX)("Complex spawn command call (BS launch flatpak)", () => {
@@ -139,8 +152,8 @@ describe("Test os.helpers bsmSpawn", () => {
             something: "else",
             more: "tests",
         };
-        bsmSpawn(`"./proton" run "./Beat Saber.exe"`, {
-            args: ["--no-yeet", "fpfc"],
+        bsmSpawn("./proton", {
+            args: ["run", "./Beat Saber.exe", "--no-yeet", "fpfc"],
             options: {
                 cwd: "/",
                 detached: true,
@@ -155,14 +168,16 @@ describe("Test os.helpers bsmSpawn", () => {
 
         expect(spawnSpy).toHaveBeenCalledTimes(1);
         const envArgs = flatpakEnv.filter(argName => (newEnv as any)[argName]).map(argName =>
-                `--env=${argName}="${(newEnv as any)[argName]}"`
-            ).join(" ");
+                `--env=${argName}=${(newEnv as any)[argName]}`
+            );
         expect(spawnSpy).toHaveBeenCalledWith(
-            `flatpak-spawn --host ${envArgs} "./proton" run "./Beat Saber.exe" --no-yeet fpfc`,
+            "flatpak-spawn",
+            ["--host", ...envArgs, "./proton", "run", "./Beat Saber.exe", "--no-yeet", "fpfc"],
             expect.objectContaining({
                 cwd: "/",
                 detached: true,
                 env: newEnv,
+                shell: false,
             })
         );
 
@@ -177,7 +192,7 @@ describe("Test os.helpers bsmSpawn", () => {
             flatpak: { host: true, env: ["BSMANAGER_LAUNCH_TOKEN"] },
         });
 
-        expect(spawnSpy).toHaveBeenCalledWith(expect.stringContaining(launchToken), expect.anything());
+        expect(spawnSpy).toHaveBeenCalledWith("flatpak-spawn", expect.arrayContaining([`--env=BSMANAGER_LAUNCH_TOKEN=${launchToken}`]), expect.anything());
         expect(JSON.stringify(logSpy.mock.calls)).not.toContain(launchToken);
         expect(JSON.stringify(logSpy.mock.calls)).toContain("[REDACTED]");
     });
@@ -199,8 +214,8 @@ describe("Test os.helpers bsmSpawn", () => {
             ...BS_ENV,
             OXR_PARALLEL_VIEWS: "1",
         };
-        bsmSpawn(`"./proton" run "./Beat Saber.exe"`, {
-            args: ["--no-yeet", "fpfc"],
+        bsmSpawn("./proton", {
+            args: ["run", "./Beat Saber.exe", "--no-yeet", "fpfc"],
             options: {
                 cwd: "/",
                 detached: true,
@@ -215,10 +230,12 @@ describe("Test os.helpers bsmSpawn", () => {
 
         expect(spawnSpy).toHaveBeenCalledTimes(1);
         const envArgs = flatpakEnv.filter(argName => (newEnv as any)[argName]).map(argName =>
-                `--env=${argName}="${(newEnv as any)[argName]}"`
-            ).join(" ");
+                `--env=${argName}=${(newEnv as any)[argName]}`
+            );
+        expect(envArgs).toContain("--env=OXR_PARALLEL_VIEWS=1");
         expect(spawnSpy).toHaveBeenCalledWith(
-            `flatpak-spawn --host ${envArgs} "./proton" run "./Beat Saber.exe" --no-yeet fpfc`,
+            "flatpak-spawn",
+            ["--host", ...envArgs, "./proton", "run", "./Beat Saber.exe", "--no-yeet", "fpfc"],
             expect.objectContaining({
                 cwd: "/",
                 detached: true,

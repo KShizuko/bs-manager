@@ -32,7 +32,7 @@ Follow the [desktop shortcut steps above](#on-desktop). BSManager creates a `.de
 
 Linux desktop and Steam shortcuts open BSManager with the selected version and launch options, just like on Windows. The game uses BSManager's current Proton configuration when launched, so changing the Proton folder does not require recreating these shortcuts.
 
-Shortcuts keep the launch options you tick, but not an advanced launch command: that one only applies when you launch from BSManager.
+Shortcuts keep the launch options you tick. They start the version like the __`Launch`__ button does, with the advanced launch command BSManager saved for that version (including the custom launch options that were ticked): the one you last confirmed in BSManager's own dialog when you launched it. The shortcut itself never holds a command, so changing the version's launch command also changes what its shortcuts run.
 
 Shortcuts created by older versions of BSManager pass a `bsmanager://` link and no longer start the game; create them again. Existing shortcuts that launch Proton directly keep their original command.
 

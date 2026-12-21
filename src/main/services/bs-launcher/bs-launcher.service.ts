@@ -1,10 +1,10 @@
 import path from "path";
-import { LaunchOption, BSLaunchEventData } from "../../../shared/models/bs-launch";
+import { LaunchOption, BSLaunchEventData, BSLaunchError } from "../../../shared/models/bs-launch";
 import { IMAGE_CACHE_PATH } from "../../constants";
 import { BSLocalVersionService } from "../bs-local-version.service";
 import log from "electron-log";
-import { Observable, Subject, defer, finalize, of, throwError } from "rxjs";
-import { app, dialog, shell} from "electron";
+import { Observable, Subject, defer, finalize, of, switchMap, throwError } from "rxjs";
+import { app, BrowserWindow, dialog, MessageBoxOptions, shell} from "electron";
 import Color from "color";
 import { ensureDir, writeFile } from "fs-extra";
 import toIco from "png-to-ico";
@@ -29,6 +29,15 @@ import {
     launchShortcutRecordFrom,
     resolveLaunchShortcut,
 } from "./launch-shortcuts";
+import { isStorableLaunchCommand, LaunchCommandStore, launchCommandKey, MAX_LAUNCH_COMMAND_LENGTH } from "./launch-commands";
+import { parseLaunchOptions } from "main/helpers/launchOptions.helper";
+import { displayableText } from "main/helpers/displayable-text.helpers";
+import { CustomError } from "shared/models/exceptions/custom-error.class";
+
+export type SetLaunchCommandRequest = { version: BSVersion; command: string };
+
+// Stands for the game in a trial parse; a saved command can't contain a control character
+const GAME_COMMAND_PLACEHOLDER = "\u0000game";
 
 export class BSLauncherService {
     private static instance: BSLauncherService;
@@ -42,9 +51,12 @@ export class BSLauncherService {
     private readonly staticConfig: StaticConfigurationService;
     private readonly linux: LinuxService;
     private readonly shortcuts: LaunchShortcutStore;
+    private readonly launchCommands: LaunchCommandStore;
     // Launches resolved from a shortcut id, keyed by the webContents id of the window opened for them
     private readonly shortcutLaunches = new Map<number, { launchOption: LaunchOption; launched: boolean }>();
     private launchInProgress = false;
+    // One command confirmation at a time, so a renderer can't stack dialogs
+    private commandConfirmationPending = false;
 
     public static getInstance(): BSLauncherService {
         if (!BSLauncherService.instance) {
@@ -63,6 +75,7 @@ export class BSLauncherService {
         this.steam = SteamService.getInstance();
         this.linux = LinuxService.getInstance();
         this.shortcuts = new LaunchShortcutStore(path.join(app.getPath("userData"), "launch-shortcuts.json"));
+        this.launchCommands = new LaunchCommandStore(path.join(app.getPath("userData"), "launch-commands.json"));
     }
 
     private getStoreLauncherFromVersion(version: BSVersion): StoreLauncherInterface {
@@ -73,6 +86,10 @@ export class BSLauncherService {
         return this.steamLauncher;
     }
 
+    /**
+     * Starts a launch from options main resolved itself, including the command it read from its own
+     * store. Never pass options from the renderer here: use launchFromRenderer.
+     */
     public launch(launchOptions: LaunchOption): Observable<BSLaunchEventData>{
         return new Observable(observer => {
             if (this.launchInProgress) {
@@ -105,6 +122,100 @@ export class BSLauncherService {
             // source subscription alive until the real launch lifecycle settles.
             return () => rendererSubscription.unsubscribe();
         });
+    }
+
+    /**
+     * Starts a launch the renderer asked for (Play). Only the version, looked up among the installed
+     * ones, the allow-listed launch mods and the admin flag come from the request. Any command in it
+     * is ignored: the launch uses the command saved for that version.
+     */
+    public launchFromRenderer(request: LaunchOption): Observable<BSLaunchEventData>{
+        return defer(async (): Promise<LaunchOption> => {
+            const installed = await this.resolveInstalledLaunchOptions(request);
+            return {
+                version: await this.withVersionDetails(installed.version),
+                launchMods: installed.launchMods,
+                admin: request?.admin === true,
+            };
+        }).pipe(switchMap(launchOption => this.launchWithSavedCommand(launchOption)));
+    }
+
+    // Play and shortcuts read the command when the launch starts, so both use the latest confirmed one
+    private launchWithSavedCommand(launchOption: LaunchOption): Observable<BSLaunchEventData>{
+        return defer(async (): Promise<LaunchOption> => ({
+            ...launchOption,
+            command: await this.launchCommands.get(launchCommandKey(launchOption.version)),
+        })).pipe(switchMap(withCommand => this.launch(withCommand)));
+    }
+
+    /**
+     * Saves the launch command of a version once the user confirmed its exact text in main's own
+     * dialog, parented to the window that asked. Clearing it needs no confirmation, and an unchanged
+     * command isn't asked about again. Resolves to false when the user declines; nothing is saved then.
+     */
+    public async setLaunchCommand(request: SetLaunchCommandRequest, parent?: BrowserWindow | null): Promise<boolean>{
+        const command = typeof request?.command === "string" ? request.command.trim() : undefined;
+        if(!isStorableLaunchCommand(command)){
+            throw new CustomError("The launch command is too long or contains hidden characters", "generic.env.parse");
+        }
+        // Refuse what the launch couldn't run, before the user is asked. A program word that is empty,
+        // starts with "-" or holds "=" is a mistyped option or environment value, not a program.
+        const [program] = parseLaunchOptions(command, { gameCommand: [GAME_COMMAND_PLACEHOLDER] }).argv;
+        if(program !== GAME_COMMAND_PLACEHOLDER && (!program || program.startsWith("-") || program.includes("="))){
+            throw new CustomError("The launch command doesn't start with a program before %command%", "generic.env.parse");
+        }
+
+        const { version } = await this.resolveInstalledLaunchOptions({ version: request.version });
+        const key = launchCommandKey(version);
+
+        if(!command){
+            await this.launchCommands.set(key, "");
+            return true;
+        }
+        if(await this.launchCommands.get(key) === command){
+            return true;
+        }
+
+        if(this.commandConfirmationPending){
+            throw new Error("Another launch command is waiting for confirmation");
+        }
+
+        const versionName = displayableText([version.BSVersion, version.name].filter(Boolean).join(" "), 100);
+        const options: MessageBoxOptions = {
+            type: "warning",
+            title: "BSManager",
+            message: "Save this launch command?",
+            detail: `Beat Saber ${versionName} will start with this launch command each time you press Play or use one of its shortcuts:\n\n${displayableText(command, MAX_LAUNCH_COMMAND_LENGTH)}\n\nA launch command can set environment variables and start other programs. Save it only if you wrote it yourself.`,
+            buttons: ["Save", "Cancel"],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true,
+        };
+
+        this.commandConfirmationPending = true;
+        const { response } = await (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options))
+            .finally(() => {
+                this.commandConfirmationPending = false;
+            });
+
+        if(response !== 0){
+            log.info("Launch command declined by the user");
+            return false;
+        }
+
+        await this.launchCommands.set(key, command);
+        log.info("Launch command confirmed and saved");
+        return true;
+    }
+
+    /** The command saved for an installed version, or "": for the Launch tab and the runtime check. */
+    public async getLaunchCommand(version: BSVersion): Promise<string>{
+        const installed = await this.resolveInstalledLaunchOptions({ version });
+        return (await this.launchCommands.get(launchCommandKey(installed.version))) ?? "";
+    }
+
+    private async withVersionDetails(version: BSVersion): Promise<BSVersion>{
+        return {...(await this.remoteVersion.getVersionDetails(version.BSVersion)), ...version};
     }
 
     private createShortcutPngBuffer(color: ReturnType<typeof Color>): Buffer{
@@ -157,7 +268,7 @@ export class BSLauncherService {
     private async resolveInstalledLaunchOptions(launchOptions: LaunchOption): Promise<LaunchOption>{
         const requested = launchShortcutRecordFrom(launchOptions);
         const resolved = requested && resolveLaunchShortcut(requested, await this.localVersionService.getInstalledVersions());
-        if(!resolved){ throw new Error("The Beat Saber version of the shortcut is not installed"); }
+        if(!resolved){ throw CustomError.fromError(new Error("The requested Beat Saber version is not installed"), BSLaunchError.BS_NOT_FOUND); }
         return resolved;
     }
 
@@ -245,7 +356,7 @@ export class BSLauncherService {
             return false;
         }
 
-        launchOption.version = {...(await this.remoteVersion.getVersionDetails(launchOption.version.BSVersion)), ...launchOption.version};
+        launchOption.version = await this.withVersionDetails(launchOption.version);
 
         // Bound to the window main creates, before its page loads, so each window gets its own launch
         this.windows.openWindow("shortcut-launch.html", undefined, window => {
@@ -266,8 +377,8 @@ export class BSLauncherService {
     }
 
     /**
-     * Starts the launch main resolved for the shortcut window `senderId`, once. This path takes no
-     * options from the renderer.
+     * Starts the launch main resolved for the shortcut window `senderId`, once, like Play: with the
+     * command the user confirmed for that version. This path takes no options from the renderer.
      */
     public launchPendingShortcut(senderId: number): Observable<BSLaunchEventData>{
         const shortcutLaunch = this.shortcutLaunches.get(senderId);
@@ -275,7 +386,7 @@ export class BSLauncherService {
             return throwError(() => new Error("No shortcut launch is pending for this window"));
         }
         shortcutLaunch.launched = true;
-        return this.launch(shortcutLaunch.launchOption);
+        return this.launchWithSavedCommand(shortcutLaunch.launchOption);
     }
 
 }

@@ -23,8 +23,6 @@ function fakeIo(): FakeIo {
     };
 }
 
-const grepNoMatch = () => Object.assign(new Error("Command failed"), { code: 1 });
-
 const originalSystemRoot = process.env.SystemRoot;
 
 beforeEach(() => {
@@ -176,30 +174,28 @@ describe("Linux native process table", () => {
         expect(processes.map(processDetails => processDetails.pid)).toEqual([430, 420]);
     });
 
-    it("checks presence with ps and grep, skipping grep itself", async () => {
+    it("checks presence with ps, matching the text itself without a shell or grep", async () => {
         const io = fakeIo();
         io.exec.mockResolvedValue([
+            "  PID COMMAND",
             "  410 /home/player/.steam/steam/ubuntu12_32/steam-runtime-launcher-service --alongside-steam",
-            "  999 grep steam-runtime-launcher-service",
+            "  420 /usr/bin/other",
             "",
         ].join("\n"));
 
         const processes = await linuxProcessTable(io).list({ commandLine: "steam-runtime-launcher-service" });
 
-        expect(io.exec).toHaveBeenCalledWith(
-            "ps awwxo pid,args | grep \"[s]team-runtime-launcher-service\"",
-            { host: false }
-        );
+        expect(io.exec).toHaveBeenCalledWith("ps", ["awwxo", "pid,args"], { host: false, maxBuffer: 8 * 1_024 * 1_024 });
         expect(processes).toEqual([{
             pid: 410,
             cmd: "/home/player/.steam/steam/ubuntu12_32/steam-runtime-launcher-service --alongside-steam",
         }]);
     });
 
-    it("treats grep's no-match status as an empty table and rejects real failures", async () => {
+    it("finds nothing when no command line matches and rejects real failures", async () => {
         const io = fakeIo();
         const failure = Object.assign(new Error("ps failed"), { code: 2 });
-        io.exec.mockRejectedValueOnce(grepNoMatch()).mockRejectedValueOnce(failure);
+        io.exec.mockResolvedValueOnce("  PID COMMAND\n  420 /usr/bin/other\n").mockRejectedValueOnce(failure);
         const table = linuxProcessTable(io);
 
         await expect(table.list({ commandLine: "steam" })).resolves.toEqual([]);
@@ -225,9 +221,15 @@ describe("Flatpak host process table", () => {
 
         const processes = await table.list({ name: "Beat Saber.exe" });
 
-        const [command, options] = io.exec.mock.calls[0];
+        const [file, args, options] = io.exec.mock.calls[0];
         expect(options).toEqual({ host: true, maxBuffer: 4 * 1_024 * 1_024, timeout: 5_000 });
-        expect(command).toMatch(/^sh -c '/);
+        expect(file).toBe("sh");
+        expect(args).toHaveLength(4);
+        const [flag, command, scriptName, name] = args;
+        expect([flag, scriptName, name]).toEqual(["-c", "sh", "Beat Saber.exe"]);
+        // The name reaches the script as $1, never as script text
+        expect(command).not.toContain("Beat Saber.exe");
+        expect(command).toContain("target_name=$1");
         expect(command).toContain("/proc/");
         expect(command).toContain("/environ");
         expect(command).toContain("stat -c %u");
@@ -259,16 +261,27 @@ describe("Flatpak host process table", () => {
         ]);
     });
 
-    it("checks presence with ps and grep on the host", async () => {
+    it("checks presence with ps on the host", async () => {
         const io = fakeIo();
         io.exec.mockResolvedValue("  410 steam-runtime-launcher-service\n");
 
-        await flatpakHostProcessTable(io).list({ commandLine: "steam-runtime-launcher-service" });
+        await expect(flatpakHostProcessTable(io).list({ commandLine: "steam-runtime-launcher-service" }))
+            .resolves.toEqual([{ pid: 410, cmd: "steam-runtime-launcher-service" }]);
 
-        expect(io.exec).toHaveBeenCalledWith(
-            "ps awwxo pid,args | grep \"[s]team-runtime-launcher-service\"",
-            { host: true }
-        );
+        expect(io.exec).toHaveBeenCalledWith("ps", ["awwxo", "pid,args"], { host: true, maxBuffer: 8 * 1_024 * 1_024 });
+    });
+
+    it("gives a name with shell syntax to the host script only as an argument", async () => {
+        const io = fakeIo();
+        io.exec.mockResolvedValue("");
+        const name = "x' ; touch /tmp/pwned ; '$(id)`id`";
+
+        await flatpakHostProcessTable(io).list({ name });
+
+        const [file, args] = io.exec.mock.calls[0];
+        expect(file).toBe("sh");
+        expect(args[3]).toBe(name);
+        expect(args[1]).not.toContain("pwned");
     });
 });
 

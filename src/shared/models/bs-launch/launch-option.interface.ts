@@ -15,6 +15,7 @@ export type LaunchMod = typeof LaunchMods[keyof typeof LaunchMods];
 export interface LaunchOption {
     version: BSVersion,
     launchMods?: LaunchMod[],
+    // Set by main only, from the version's confirmed launch command; main ignores one from the renderer
     command?: string,
     admin?: boolean
 }

@@ -88,6 +88,19 @@ describe("Test parseEnvString", () => {
         expect(command).toBe("gamescope -h 720 -H 1440 -S integer -- %command%");
     })
 
+    it.each([
+        ["gamemoderun", {}],
+        ["FOO=bar gamemoderun", { FOO: "bar" }],
+    ])("Command of one plain word (%s)", (envString, expectedEnv) => {
+        const { env, command } = parseEnvString(envString);
+        expect(env).toEqual(expectedEnv);
+        expect(command).toBe("gamemoderun");
+    });
+
+    it.each([`FOO="bar gamemoderun`, `FOO='bar`])("Unclosed quote in a value (%s)", envString => {
+        expect(() => parseEnvString(envString)).toThrow("a quote is not closed");
+    });
+
 });
 
 describe("cleanSearchPath", () => {

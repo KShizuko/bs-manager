@@ -27,6 +27,7 @@ import { DefaultConfigKey } from "renderer/config/default-configuration.config";
 import { EditIcon } from "renderer/components/svgs/icons/edit-icon.component";
 import { ModalExitCode, ModalService } from "renderer/services/modale.service";
 import { CreateCustomLaunchOptionModal } from "renderer/components/modal/modal-types/create-custom-launch-option.component";
+import { activeCustomLaunchArgs, launchTabCommand, launchTabText } from "shared/helpers/launch-command.helpers";
 
 type Props = { version: BSVersion };
 
@@ -80,14 +81,10 @@ function useCustomLaunchMods({
         configService.watch<CustomLaunchOption[]>("custom-launch-options")
     ), []);
 
-    const [customLaunchModsArgs, setCustomLaunchModsArgs] = useState<string[]>([]);
-
-    useEffect(() => {
-        const command = customLaunchOptions
-            ?.map(option => option.data.command || "")
-            .filter(Boolean);
-        setCustomLaunchModsArgs(() => command ?? []);
-    }, [customLaunchOptions]);
+    // Only the ticked options are part of the launch command
+    const customLaunchModsArgs = useMemo(() => (
+        activeCustomLaunchArgs(customLaunchOptions ?? [], activeLaunchMods)
+    ), [customLaunchOptions, activeLaunchMods]);
 
     const deleteCustomLaunchOption = useCallback((id: string) => {
         const newCustomLaunchOptions = (customLaunchOptions ?? []).filter(mode => mode.id !== id);
@@ -108,15 +105,7 @@ function useCustomLaunchMods({
             label: option.label,
             active: activeLaunchMods.includes(option.id),
             pinned: pinnedLaunchMods.includes(option.id),
-            onChange: (checked) => {
-                toggleActiveLaunchMod(checked, option.id)
-                setCustomLaunchModsArgs(prev => {
-                    if(checked){
-                        return [...prev, option.data.command];
-                    }
-                    return prev.filter(arg => arg !== option.data.command);
-                });
-            },
+            onChange: (checked) => toggleActiveLaunchMod(checked, option.id),
             onPinChange: (pinned) => togglePinnedLaunchMod(pinned, option.id),
             onEdit: () => {
                 saveCustomLaunchOption(option);
@@ -144,7 +133,9 @@ export function LaunchSlide({ version }: Props) {
     const versions = useService(BSVersionManagerService);
 
     const [advancedLaunch, setAdvancedLaunch] = useState(false);
-    const [command, setCommand] = useState<string>(configService.get<string>("launch-command") || "");
+    // Unsaved edit of this version's launch command; main saves it at Launch, after its confirmation.
+    // Undefined until main's saved command is loaded (or if loading failed): a Launch then keeps it.
+    const [command, setCommand] = useState<string | undefined>(undefined);
     const versionDownloading = useObservable(() => bsDownloader.downloadingVersion$);
     const versionRunning = useObservable(() => bsLauncherService.versionRunning$);
 
@@ -162,9 +153,21 @@ export function LaunchSlide({ version }: Props) {
         togglePinnedLaunchMod,
     });
 
+    // The field shows the command main saved for this version, without the ticked options' texts
     useEffect(() => {
-        configService.set("launch-command", command);
-    }, [command]);
+        let current = true;
+        setCommand(undefined);
+        lastValueFrom(bsLauncherService.getLaunchCommand(version)).then(saved => {
+            if (!current) { return; }
+            const activeArgs = activeCustomLaunchArgs(
+                configService.get<CustomLaunchOption[]>("custom-launch-options") ?? [],
+                configService.get<string[]>("launch-mods") ?? []
+            );
+            setCommand(launchTabText(saved ?? "", activeArgs));
+        }).catch(() => {});
+        return () => { current = false; };
+        // Keyed by identity, not object: a re-render with an equal version keeps the user's edit
+    }, [version?.BSVersion, version?.name, version?.steam, version?.oculus]);
 
     const launchModItems = useMemo<LaunchModItemProps[]>(() => {
 
@@ -247,11 +250,12 @@ export function LaunchSlide({ version }: Props) {
     }, [activeLaunchMods, pinnedLaunchMods, customLaunchOptions, version]);
 
     const launch = async () => {
+        // The text here is only a draft: main saves it for this version after its own confirmation
+        // dialog, and launches with what it saved
         const launch$ = bsLauncherService.launch({
             version,
             launchMods: activeLaunchMods.filter(mod => Object.values(LaunchMods).includes(mod as LaunchMod)) as LaunchMod[],
-            command: [command, ...customLaunchModsArgs].filter(Boolean).join(" ").trim(),
-        });
+        }, launchTabCommand(command, customLaunchModsArgs));
 
         return lastValueFrom(launch$).catch(() => {});
     };
@@ -309,7 +313,7 @@ export function LaunchSlide({ version }: Props) {
                     />
                 </div>
             </div>
-            <LaunchOptionsPanel open={advancedLaunch} launchMods={launchModItems} launchArgs={command} className="w-full max-w-3xl mt-3" onLaunchArgsChange={setCommand} onAddLaunchMod={command => saveCustomLaunchOption({ data: { command } })}/>
+            <LaunchOptionsPanel open={advancedLaunch} launchMods={launchModItems} launchArgs={command ?? ""} className="w-full max-w-3xl mt-3" onLaunchArgsChange={setCommand} onAddLaunchMod={command => saveCustomLaunchOption({ data: { command } })}/>
             <div className='grow flex justify-center items-center p-2'>
                 <BsmButton
                     onClick={launch}

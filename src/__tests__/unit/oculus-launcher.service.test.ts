@@ -101,7 +101,7 @@ describe("OculusLauncherService owned process lifecycle", () => {
         expect(processes.list).toHaveBeenNthCalledWith(1, { commandLine: "Beat Saber.exe" });
         expect(processes.list).toHaveBeenNthCalledWith(2, { name: "Beat Saber.exe" });
         expect(ports.spawnLaunchPlan).toHaveBeenCalledWith(
-            expect.objectContaining({ cmdlet: `"${BS_EXE}"`, args: [] }),
+            expect.objectContaining({ cmdlet: BS_EXE, args: [] }),
             BS_FOLDER
         );
         expect(events).toEqual([{ type: "BS_LAUNCHING" }]);

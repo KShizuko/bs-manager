@@ -142,9 +142,19 @@ export function parseEnvString(envString: string): {
         return { env: envVars, command: "" };
     }
 
+    // An unclosed quote would otherwise turn the rest of the value into the command to run
+    if (state === EnvParserState.QUOTE_VALUE || state === EnvParserState.DQUOTE_VALUE) {
+        throw new CustomError(
+            "parseEnvString failed: a quote is not closed",
+            "generic.env.parse"
+        );
+    }
+
+    // The text ended inside a name with no "=", so it was a command word (e.g. `gamemoderun`), not a
+    // variable: the command starts at that word
     return {
         env: envVars,
-        command: envString.substring(index + 1).trim(),
+        command: envString.substring(index).trim(),
     }
 }
 

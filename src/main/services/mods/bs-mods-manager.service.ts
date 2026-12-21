@@ -176,11 +176,12 @@ export class BsModsManagerService {
         }
 
         return new Promise<boolean>(resolve => {
-            const processIPA = bsmSpawn(command.command, {
+            // No shell: the version folder may be an imported one whose name holds shell syntax
+            const processIPA = bsmSpawn(command.cmdlet, {
+                args: command.args,
                 log: BsmShellLog.Command | BsmShellLog.EnvVariables,
                 options: {
                     cwd: versionPath,
-                    shell: true,
                     env: command.env,
                     stdio: ["ignore", "pipe", "pipe"],
                 },
@@ -248,7 +249,7 @@ export class BsModsManagerService {
         beatSaberExePath: string,
         args: string[]
     ): Promise<PrefixCommandPlan | null> {
-        const { error, result } = await tryit(() => planPrefixCommand(ipaPath, [`"${beatSaberExePath}"`, ...args], {
+        const { error, result } = await tryit(() => planPrefixCommand(ipaPath, [beatSaberExePath, ...args], {
             platform: process.platform,
             flatpak: IS_FLATPAK,
             baseEnv: process.env,

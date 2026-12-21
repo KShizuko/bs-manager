@@ -58,7 +58,7 @@ describe("planLaunch", () => {
             name: "Windows, plain Steam launch",
             machine: { platform: "win32" },
             request: request({}),
-            plan: { cmdlet: `"${EXE}"`, args: [], env: { ...BASE_ENV, ...STEAM_IDS } },
+            plan: { cmdlet: EXE, args: [], env: { ...BASE_ENV, ...STEAM_IDS } },
         },
         {
             name: "Windows, launch mods, user env/args and admin",
@@ -69,7 +69,7 @@ describe("planLaunch", () => {
                 admin: true,
             }),
             plan: {
-                cmdlet: `"${EXE}"`,
+                cmdlet: EXE,
                 args: ["--extra", "fpfc", "--verbose", "-vrmode", "None"],
                 env: { ...BASE_ENV, ...STEAM_IDS, FOO: "bar", DXVK_HUD: "1", ...FPFC_ENV },
                 elevated: { exePath: EXE, args: ["fpfc", "--verbose", "-vrmode", "None"] },
@@ -79,14 +79,14 @@ describe("planLaunch", () => {
             name: "Windows, FPFC suppression wins over a user selected VR runtime",
             machine: { platform: "win32" },
             request: request({ launchMods: ["fpfc"], command: "VR_OVERRIDE=C:/SteamVR XR_RUNTIME_JSON=C:/SteamVR/steamxr.json" }),
-            plan: { cmdlet: `"${EXE}"`, args: ["fpfc", "-vrmode", "None"], env: { ...BASE_ENV, ...STEAM_IDS, ...FPFC_ENV } },
+            plan: { cmdlet: EXE, args: ["fpfc", "-vrmode", "None"], env: { ...BASE_ENV, ...STEAM_IDS, ...FPFC_ENV } },
         },
         {
             name: "Windows, FPFC with the Oculus runtime keeps the user VR runtime",
             machine: { platform: "win32" },
             request: request({ launchMods: ["fpfc", "oculus"], command: "VR_OVERRIDE=C:/OpenComposite" }),
             plan: {
-                cmdlet: `"${EXE}"`,
+                cmdlet: EXE,
                 args: ["-vrmode", "oculus", "fpfc"],
                 env: { ...BASE_ENV, ...STEAM_IDS, VR_OVERRIDE: "C:/OpenComposite" },
             },
@@ -95,15 +95,15 @@ describe("planLaunch", () => {
             name: "Oculus store, never Proton, no Steam ids, no FPFC suppression, no elevation",
             machine: { platform: "linux" },
             request: request({ launchMods: ["fpfc"], command: "FOO=bar %command%", admin: true }, "oculus"),
-            plan: { cmdlet: `"${EXE}"`, args: ["fpfc"], env: { ...BASE_ENV, FOO: "bar" } },
+            plan: { cmdlet: EXE, args: ["fpfc"], env: { ...BASE_ENV, FOO: "bar" } },
         },
         {
             name: "Linux, Proton compat env and admin dropped",
             machine: { platform: "linux" },
             request: request({ admin: true }),
             plan: {
-                cmdlet: `"/proton/proton" run "${EXE}"`,
-                args: [],
+                cmdlet: "/proton/proton",
+                args: ["run", EXE],
                 env: { ...BASE_ENV, ...STEAM_IDS, ...PROTON_ENV },
             },
         },
@@ -116,7 +116,7 @@ describe("planLaunch", () => {
             }),
             plan: {
                 cmdlet: "gamemoderun",
-                args: [`"/proton/proton" run "${EXE}" -screen-fullscreen 0`, "fpfc", "-vrmode", "None"],
+                args: ["/proton/proton", "run", EXE, "-screen-fullscreen", "0", "fpfc", "-vrmode", "None"],
                 env: {
                     ...BASE_ENV, ...STEAM_IDS, ...PROTON_ENV,
                     WINEDLLOVERRIDES: "dxgi=n",
@@ -132,8 +132,8 @@ describe("planLaunch", () => {
             machine: { platform: "linux", proton: { ...PROTON, nixOS: true } },
             request: request({}),
             plan: {
-                cmdlet: `steam-run "/proton/proton" run "${EXE}"`,
-                args: [],
+                cmdlet: "steam-run",
+                args: ["/proton/proton", "run", EXE],
                 env: { ...BASE_ENV, ...STEAM_IDS, ...PROTON_ENV },
             },
         },
@@ -142,8 +142,11 @@ describe("planLaunch", () => {
             machine: { platform: "linux" },
             request: { ...request({ launchMods: ["fpfc", "proton_logs"] }), bsArm64LaunchScript: "/cache/bs-arm64/bs-arm64.sh" },
             plan: {
-                cmdlet: `bash "/cache/bs-arm64/bs-arm64.sh" launch "${GAME_FOLDER}" --prefix "/bsm/compatdata" --proton "/proton" --`,
-                args: ["fpfc", "-vrmode", "None"],
+                cmdlet: "bash",
+                args: [
+                    "/cache/bs-arm64/bs-arm64.sh", "launch", GAME_FOLDER, "--prefix", "/bsm/compatdata", "--proton", "/proton", "--",
+                    "fpfc", "-vrmode", "None",
+                ],
                 env: {
                     ...BASE_ENV, ...STEAM_IDS, ...FPFC_ENV,
                     PROTON_LOG: "1",
@@ -211,6 +214,42 @@ describe("planLaunch", () => {
         expect(withLaunchToken(plan, undefined)).toBe(plan);
     });
 
+    describe("passes paths with shell syntax literally, as single arguments", () => {
+        const HOSTILE_FOLDER = "/games/$(touch pwned) `id` \"dq\" 'sq' ; | & $HOME/Beat Saber";
+        const HOSTILE_EXE = path.join(HOSTILE_FOLDER, "Beat Saber.exe");
+        const HOSTILE_PROTON: ProtonConfig = { ...PROTON, protonPath: "/tools/$(id) `id`/proton", compatDataPath: "/pfx/'a' \"b\"" };
+        const hostileRequest = (extra: Partial<LaunchRequest> = {}): LaunchRequest => ({
+            ...request({ command: "gamemoderun %command%" }), gameFolder: HOSTILE_FOLDER, ...extra,
+        });
+
+        it("through Proton", async () => {
+            const plan = await planLaunch(hostileRequest(), context({ platform: "linux", proton: HOSTILE_PROTON }));
+
+            expect(plan.cmdlet).toBe("gamemoderun");
+            expect(plan.args).toEqual([HOSTILE_PROTON.protonPath, "run", HOSTILE_EXE]);
+            expect(plan.env.STEAM_COMPAT_INSTALL_PATH).toBe(HOSTILE_FOLDER);
+        });
+
+        it("through a native ARM64 instance's bs-arm64.sh", async () => {
+            const script = "/cache/$(id)/bs-arm64.sh";
+            const plan = await planLaunch(hostileRequest({ bsArm64LaunchScript: script }), context({ platform: "linux", proton: HOSTILE_PROTON }));
+
+            expect(plan.cmdlet).toBe("gamemoderun");
+            expect(plan.args).toEqual([
+                "bash", script, "launch", HOSTILE_FOLDER,
+                "--prefix", HOSTILE_PROTON.compatDataPath, "--proton", path.dirname(HOSTILE_PROTON.protonPath), "--",
+            ]);
+        });
+
+        it("for IPA in the prefix", async () => {
+            const ipa = path.join(HOSTILE_FOLDER, "IPA.exe");
+            const plan = await planPrefixCommand(ipa, [HOSTILE_EXE, "-n"], context({ platform: "linux", proton: HOSTILE_PROTON }));
+
+            expect(plan.cmdlet).toBe(HOSTILE_PROTON.protonPath);
+            expect(plan.args).toEqual(["runinprefix", ipa, HOSTILE_EXE, "-n"]);
+        });
+    });
+
     it("fails when Proton cannot be resolved on Linux", async () => {
         const failing: LaunchContext = {
             ...context({ platform: "linux" }),
@@ -229,27 +268,30 @@ describe("planPrefixCommand", () => {
         STEAM_COMPAT_CLIENT_INSTALL_PATH: PROTON.steamPath,
     };
 
-    it.each<{ name: string; machine: Machine; command: string; env: Record<string, string>; hostEnvKeys?: string[] }>([
+    it.each<{ name: string; machine: Machine; cmdlet: string; args: string[]; env: Record<string, string>; hostEnvKeys?: string[] }>([
         {
             name: "Windows",
             machine: { platform: "win32" },
-            command: `"${IPA}" "${EXE}" -n`,
+            cmdlet: IPA,
+            args: [EXE, "-n"],
             env: BASE_ENV,
         },
         {
             name: "Linux",
             machine: { platform: "linux" },
-            command: `"/proton/proton" runinprefix "${IPA}" "${EXE}" -n`,
+            cmdlet: "/proton/proton",
+            args: ["runinprefix", IPA, EXE, "-n"],
             env: { ...BASE_ENV, ...PREFIX_ENV },
         },
         {
             name: "NixOS under Flatpak",
             machine: { platform: "linux", flatpak: true, proton: { ...PROTON, nixOS: true } },
-            command: `steam-run "/proton/proton" runinprefix "${IPA}" "${EXE}" -n`,
+            cmdlet: "steam-run",
+            args: ["/proton/proton", "runinprefix", IPA, EXE, "-n"],
             env: { ...BASE_ENV, ...PREFIX_ENV },
             hostEnvKeys: Object.keys(PREFIX_ENV),
         },
-    ])("$name", async ({ machine, command, env, hostEnvKeys }) => {
-        await expect(planPrefixCommand(IPA, [`"${EXE}"`, "-n"], context(machine))).resolves.toEqual({ command, env, hostEnvKeys });
+    ])("$name", async ({ machine, cmdlet, args, env, hostEnvKeys }) => {
+        await expect(planPrefixCommand(IPA, [EXE, "-n"], context(machine))).resolves.toEqual({ cmdlet, args, env, hostEnvKeys });
     });
 });

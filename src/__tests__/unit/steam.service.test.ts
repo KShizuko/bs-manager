@@ -63,46 +63,36 @@ function loadService(platform: NodeJS.Platform, arch: string, processes: Process
     let service: SteamService;
     let registryList: jest.Mock;
     let processList: jest.Mock;
-    let exec: jest.Mock;
+    let execFile: jest.Mock;
     jest.isolateModules(() => {
         const childProcess = require("node:child_process") as typeof import("node:child_process");
-        exec = childProcess.exec as unknown as jest.Mock;
+        execFile = childProcess.execFile as unknown as jest.Mock;
         const { default: psList } = require("ps-list") as { default: jest.Mock };
         registryList = (require("regedit-rs") as { list: jest.Mock }).list;
 
-        // Keep the real OS helpers: emulate the ps/grep boundary using command
-        // line fixtures, including grep's exit status when nothing matches.
-        (childProcess.exec as unknown as jest.Mock).mockImplementation((
-            command: string,
+        // Keep the real OS helpers: emulate the programs they run (no shell) using
+        // command line fixtures.
+        (childProcess.execFile as unknown as jest.Mock).mockImplementation((
+            executable: string,
+            args: string[],
             _options: unknown,
-            callback: (error: Error | null, stdout: string, stderr: string) => void
+            callback: (error: Error | null, stdout: string, stderr?: string) => void
         ) => {
-            if (command.startsWith("flatpak-spawn --host") && command.includes("/proc/")) {
-                const hostOutput = processes.filter(entry => entry.name === "steam").map(entry => [
+            const argv = executable === "flatpak-spawn"
+                ? args.filter(arg => arg !== "--host" && !arg.startsWith("--env="))
+                : [executable, ...args];
+            if (argv[0] === "sh" && argv[1] === "-c" && argv[2].includes("/proc/")) {
+                const hostOutput = processes.filter(entry => entry.name === argv[4]).map(entry => [
                     entry.pid, 60, 60, "Wed", "Sep", 30, "12:00:00", 2026,
                     Buffer.from(entry.cmd).toString("base64"), "",
                 ].join("\t")).join("\n");
                 callback(null, hostOutput, "");
                 return {};
             }
-            const pattern = /grep(?: -c)? "([^"]+)"/.exec(command)?.[1];
-            if (!pattern) {
-                throw new Error(`Unexpected process discovery command: ${command}`);
+            if (argv[0] === "ps" && argv[1] === "awwxo") {
+                callback(null, ["  PID COMMAND", ...processes.map(entry => `  ${entry.pid} ${entry.cmd}`)].join("\n"), "");
+                return {};
             }
-            const matcher = new RegExp(pattern);
-            const matches = processes.filter(entry => matcher.test(entry.cmd));
-            const stdout = command.includes("grep -c ")
-                ? `${matches.length}\n`
-                : matches.map(entry => `  ${entry.pid} ${entry.cmd}`).join("\n");
-            callback(matches.length ? null : new Error("grep found no process"), stdout, "");
-            return {};
-        });
-        (childProcess.execFile as unknown as jest.Mock).mockImplementation((
-            _executable: string,
-            _arguments: string[],
-            _options: unknown,
-            callback: (error: Error | null, stdout: string) => void
-        ) => {
             callback(null, processes.map(entry => `${entry.pid} ${entry.pid} Wed Sep 30 12:00:00 2026`).join("\n"));
             return {};
         });
@@ -116,7 +106,7 @@ function loadService(platform: NodeJS.Platform, arch: string, processes: Process
         service = Service.getInstance();
     });
 
-    return { service: service!, registryList: registryList!, processList: processList!, exec: exec! };
+    return { service: service!, registryList: registryList!, processList: processList!, execFile: execFile! };
 }
 
 afterEach(() => {
@@ -143,13 +133,14 @@ describe.each(["x64", "ia32"])("Steam process discovery on Linux %s", arch => {
     });
 
     it("looks for the runtime launcher on the host inside Flatpak", async () => {
-        const { service, processList, exec } = loadService("linux", arch, [linuxRuntime], true);
+        const { service, processList, execFile } = loadService("linux", arch, [linuxRuntime], true);
 
         await expect(service.isSteamRunning()).resolves.toBe(true);
         await expect(service.getSteamPid()).resolves.toBe(linuxRuntime.pid);
-        expect(exec).toHaveBeenCalledWith(
-            expect.stringMatching(/^flatpak-spawn --host\s+ps awwxo pid,args \| grep "\[s\]team-runtime-launcher-service"$/),
-            expect.anything(),
+        expect(execFile).toHaveBeenCalledWith(
+            "flatpak-spawn",
+            ["--host", "ps", "awwxo", "pid,args"],
+            expect.objectContaining({ shell: false }),
             expect.any(Function)
         );
         expect(processList).not.toHaveBeenCalled();

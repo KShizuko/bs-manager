@@ -27,7 +27,8 @@ export interface ProcessTable {
 }
 
 export type ProcessTableIo = {
-    exec(command: string, options: { host: boolean; timeout?: number; maxBuffer?: number }): Promise<string>;
+    // Runs `file` with `args` without a shell, on the Flatpak host when `host` is set
+    exec(file: string, args: string[], options: { host: boolean; timeout?: number; maxBuffer?: number }): Promise<string>;
     execFile(file: string, args: string[], options: cp.ExecFileOptions): Promise<string>;
     psList(): Promise<psList.ProcessDescriptor[]>;
     readFile(filePath: string): Promise<string>;
@@ -35,7 +36,7 @@ export type ProcessTableIo = {
 
 const FLATPAK_HOST_PROCESS_LIST_TIMEOUT_MS = 5_000;
 const WINDOWS_PROCESS_LIST_TIMEOUT_MS = 2_000;
-const SHELL_SINGLE_QUOTE_ESCAPE = `'"'"'`;
+const LINUX_COMMAND_LINES_MAX_BUFFER = 8 * 1_024 * 1_024;
 
 const WINDOWS_PROCESS_LIST_SCRIPT = `
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -62,11 +63,12 @@ ConvertTo-Json -InputObject $processes -Compress
 `;
 
 export const defaultProcessTableIo: ProcessTableIo = {
-    exec: async (command, { host, timeout, maxBuffer }) => {
-        const options: cp.ExecOptions = {};
+    exec: async (file, args, { host, timeout, maxBuffer }) => {
+        const options: cp.ExecFileOptions = {};
         if (timeout !== undefined) { options.timeout = timeout; }
         if (maxBuffer !== undefined) { options.maxBuffer = maxBuffer; }
-        const { stdout } = await bsmExec(command, {
+        const { stdout } = await bsmExec(file, {
+            args,
             log: BsmShellLog.Command,
             flatpak: { host },
             options,
@@ -92,22 +94,14 @@ const toDate = (value: unknown): Date | undefined => {
 const processMatchesName = (process: psList.ProcessDescriptor, name: string) =>
     process.name?.includes(name) || process.cmd?.includes(name);
 
-const transformProcessNameForPS = (name: string) => `[${name.at(0)}]${name.substring(1)}`;
-
+// ps lists every command line and the text is matched here, so it never goes through a shell or grep.
+// The whole table can be larger than execFile's default 1 MiB output limit.
 async function listLinuxCommandLines(io: ProcessTableIo, text: string, host: boolean): Promise<ProcessInfo[]> {
-    let stdout: string;
-    try {
-        stdout = await io.exec(`ps awwxo pid,args | grep "${transformProcessNameForPS(text)}"`, { host });
-    } catch (error) {
-        if ((error as { code?: unknown })?.code === 1) {
-            return [];
-        }
-        throw error;
-    }
+    const stdout = await io.exec("ps", ["awwxo", "pid,args"], { host, maxBuffer: LINUX_COMMAND_LINES_MAX_BUFFER });
 
     return stdout.split("\n")
         .map(line => line.trimStart())
-        .filter(line => line.includes(text) && !line.includes("grep"))
+        .filter(line => line.includes(text))
         .map(line => {
             const separator = line.indexOf(" ");
             return { pid: +line.substring(0, separator), cmd: line.substring(separator + 1) };
@@ -144,15 +138,19 @@ async function listWindowsProcessesByName(io: ProcessTableIo, name: string): Pro
     });
 }
 
+/**
+ * Reading the host's /proc from inside the Flatpak sandbox needs a small script run on the host by
+ * `sh -c`. The script is a constant; the process name reaches it as the positional argument $1,
+ * never as part of the script text.
+ */
 async function listFlatpakHostProcessesByName(io: ProcessTableIo, name: string): Promise<ProcessInfo[]> {
-    const quoteShellArgument = (value: string) => `'${value.replaceAll("'", SHELL_SINGLE_QUOTE_ESCAPE)}'`;
-    const quotedName = quoteShellArgument(name);
-    const launchTokenExpression = quoteShellArgument(`s/^${BSM_LAUNCH_TOKEN_ENV}=//p`);
+    const launchTokenExpression = `'s/^${BSM_LAUNCH_TOKEN_ENV}=//p'`;
     const hostScript = [
+        "target_name=$1",
         "current_uid=$(id -u)",
         "for process_dir in /proc/[0-9]*; do",
         `[ "$(stat -c %u "$process_dir" 2>/dev/null)" = "$current_uid" ] || continue`,
-        `process_name=$(cat "$process_dir/comm" 2>/dev/null) || continue; [ "$process_name" = ${quotedName} ] || continue`,
+        `process_name=$(cat "$process_dir/comm" 2>/dev/null) || continue; [ "$process_name" = "$target_name" ] || continue`,
         `pid=$(basename "$process_dir")`,
         `metadata=$(env LC_ALL=C TZ=UTC /bin/ps -p "$pid" -o ppid=,pgid=,lstart= 2>/dev/null) || continue`,
         `set -- $metadata; [ "$#" -eq 7 ] || continue`,
@@ -161,7 +159,8 @@ async function listFlatpakHostProcessesByName(io: ProcessTableIo, name: string):
         String.raw`printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$command_base64" "$token_base64"`,
         "done",
     ].join("\n");
-    const stdout = await io.exec(`sh -c ${quoteShellArgument(hostScript)}`, {
+    // "sh" is $0 of the script; the name is $1
+    const stdout = await io.exec("sh", ["-c", hostScript, "sh", name], {
         host: true,
         maxBuffer: 4 * 1_024 * 1_024,
         timeout: FLATPAK_HOST_PROCESS_LIST_TIMEOUT_MS,

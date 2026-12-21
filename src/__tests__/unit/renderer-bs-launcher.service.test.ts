@@ -1,4 +1,4 @@
-import { BehaviorSubject, lastValueFrom, of } from "rxjs";
+import { BehaviorSubject, lastValueFrom, of, throwError } from "rxjs";
 import { BSLauncherService } from "renderer/services/bs-launcher.service";
 import { LaunchOption } from "shared/models/bs-launch";
 import { LaunchMod, LaunchMods } from "shared/models/bs-launch/launch-option.interface";
@@ -29,10 +29,16 @@ function buildLaunchOptions(launchMods: LaunchMod[] = []): LaunchOption {
     };
 }
 
-function buildService(activeRuntime: VrRuntime = VrRuntime.NOT_SET) {
+function buildService(activeRuntime: VrRuntime = VrRuntime.NOT_SET, commandSaved: boolean | Error = true) {
     const sendV2 = jest.fn((channel: string) => {
         if (channel === "vr-runtime.get-active") {
             return of(activeRuntime);
+        }
+        if (channel === "bs-launch.set-command") {
+            return commandSaved instanceof Error ? throwError(() => commandSaved) : of(commandSaved);
+        }
+        if (channel === "bs-launch.need-start-as-admin") {
+            return of(false);
         }
         if (channel === "bs-launch.launch" || channel === "bs-launch.shortcut") {
             return of({ type: "BS_LAUNCHED" });
@@ -61,7 +67,7 @@ function buildService(activeRuntime: VrRuntime = VrRuntime.NOT_SET) {
         versionRunning$: new BehaviorSubject(null),
     });
 
-    return { service, sendV2, openModal, config };
+    return { service, sendV2, openModal, config, notifyError: (service as any).notificationService.notifyError as jest.Mock };
 }
 
 describe("renderer BSLauncherService OpenXR checks", () => {
@@ -94,14 +100,60 @@ describe("renderer BSLauncherService OpenXR checks", () => {
         expect(sendV2.mock.calls).toEqual([["bs-launch.shortcut"]]);
     });
 
-    it("checks the runtime with launch-specific environment overrides", async () => {
+    it("checks the runtime by version, after saving the command, never sending command text", async () => {
         const { service, sendV2 } = buildService();
+        const command = "XR_RUNTIME_JSON=C:\\VirtualDesktop\\vdxr.json %command%";
         const launchOptions = buildLaunchOptions();
-        launchOptions.command = "XR_RUNTIME_JSON=C:\\VirtualDesktop\\vdxr.json %command%";
 
-        await lastValueFrom(service.doLaunch(launchOptions));
+        await lastValueFrom(service.launch(launchOptions, command));
 
-        expect(sendV2).toHaveBeenCalledWith("vr-runtime.get-active", launchOptions.command);
+        expect(sendV2.mock.calls.map(([channel]) => channel).slice(0, 2)).toEqual(["bs-launch.set-command", "vr-runtime.get-active"]);
+        expect(sendV2).toHaveBeenCalledWith("vr-runtime.get-active", launchOptions.version);
+    });
+
+    describe("launch commands", () => {
+        const COMMAND = "MANGOHUD=1 gamemoderun %command%";
+
+        it("has main save the Launch tab's command before launching, and never sends it with the launch", async () => {
+            const { service, sendV2 } = buildService(VrRuntime.STEAM);
+            const launchOptions = buildLaunchOptions([LaunchMods.DEBUG]);
+            launchOptions.command = "LD_PRELOAD=/tmp/evil.so %command%";
+
+            await lastValueFrom(service.launch(launchOptions, COMMAND));
+
+            expect(sendV2.mock.calls[0]).toEqual(["bs-launch.set-command", { version: launchOptions.version, command: COMMAND }]);
+            const launchCall = sendV2.mock.calls.find(([channel]) => channel === "bs-launch.launch") as unknown[];
+            expect(launchCall[1]).toEqual({ version: launchOptions.version, launchMods: [LaunchMods.DEBUG], admin: false });
+            expect(launchCall[1]).not.toHaveProperty("command");
+        });
+
+        it("launches nothing when the user declines the command in main's dialog", async () => {
+            const { service, sendV2 } = buildService(VrRuntime.STEAM, false);
+
+            await lastValueFrom(service.launch(buildLaunchOptions(), COMMAND), { defaultValue: undefined });
+
+            expect(sendV2.mock.calls.map(([channel]) => channel)).toEqual(["bs-launch.set-command"]);
+            expect(service.versionRunning$.getValue()).toBeNull();
+        });
+
+        it("reports a command main refuses and launches nothing", async () => {
+            const refused = Object.assign(new Error("refused"), { code: "generic.env.parse" });
+            const { service, sendV2, notifyError } = buildService(VrRuntime.STEAM, refused);
+
+            await lastValueFrom(service.launch(buildLaunchOptions(), "x\u202E %command%"), { defaultValue: undefined });
+
+            expect(notifyError).toHaveBeenCalledWith(expect.objectContaining({ desc: "generic.env.parse" }));
+            expect(sendV2.mock.calls.filter(([channel]) => channel === "bs-launch.launch")).toHaveLength(0);
+        });
+
+        it("launches with the saved command when there is no Launch tab text (version list double click)", async () => {
+            const { service, sendV2 } = buildService(VrRuntime.STEAM);
+
+            await lastValueFrom(service.launch(buildLaunchOptions()));
+
+            expect(sendV2.mock.calls.map(([channel]) => channel)).not.toContain("bs-launch.set-command");
+            expect(sendV2.mock.calls.map(([channel]) => channel)).toContain("bs-launch.launch");
+        });
     });
 
     it("skips the runtime check for headset-free FPFC launches", async () => {

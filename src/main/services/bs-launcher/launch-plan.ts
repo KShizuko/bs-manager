@@ -21,6 +21,7 @@ export type LaunchRequest = {
     bsArm64LaunchScript?: string;
 };
 
+// The program and its argument array, started without a shell
 export type LaunchPlan = {
     cmdlet: string;
     args: string[];
@@ -30,7 +31,8 @@ export type LaunchPlan = {
 };
 
 export type PrefixCommandPlan = {
-    command: string;
+    cmdlet: string;
+    args: string[];
     env: Record<string, string>;
     hostEnvKeys?: string[];
 };
@@ -94,9 +96,11 @@ export async function planLaunch(request: LaunchRequest, context: LaunchContext)
         ? windowsNativeRuntime
         : await resolveGameRuntime(context, request.bsArm64LaunchScript);
 
-    const { env: userEnv, cmdlet, args: userArgs } = parseLaunchOptions(launchOptions.command, {
-        commandReplacement: runtime.runCommand(exePath),
+    // launchOptions.command is the version's confirmed command, which main read from its own store
+    const { env: userEnv, argv } = parseLaunchOptions(launchOptions.command, {
+        gameCommand: runtime.runCommand(exePath),
     });
+    const [cmdlet, ...userArgs] = argv;
 
     const planEnv: Record<string, string> = {
         ...(store === "steam" ? {
@@ -128,7 +132,7 @@ export async function planLaunch(request: LaunchRequest, context: LaunchContext)
 
     return {
         cmdlet,
-        args: userArgs ? [userArgs, ...gameArgs] : gameArgs,
+        args: [...userArgs, ...gameArgs],
         env: { ...context.baseEnv, ...planEnv },
         hostEnvKeys: hostEnvKeys(context, planEnv),
         elevated: elevate ? { exePath, args: gameArgs } : undefined,
@@ -142,9 +146,11 @@ export async function planPrefixCommand(
 ): Promise<PrefixCommandPlan> {
     const runtime = await resolveGameRuntime(context);
     const planEnv = runtime.prefixEnv();
+    const [cmdlet, ...prefixArgs] = runtime.prefixCommand(exePath);
 
     return {
-        command: [runtime.prefixCommand(exePath), ...args].join(" "),
+        cmdlet,
+        args: [...prefixArgs, ...args],
         env: { ...context.baseEnv, ...planEnv },
         hostEnvKeys: hostEnvKeys(context, planEnv),
     };

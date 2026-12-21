@@ -17,7 +17,7 @@ export enum BsmShellLog {
 };
 
 interface BsmShellOptions<OptionsType> {
-    args?: string[] | string;
+    args?: string[];
     options?: OptionsType;
     // Look into BsmShellLog values
     log?: number;
@@ -25,82 +25,79 @@ interface BsmShellOptions<OptionsType> {
 };
 
 export type BsmSpawnOptions = BsmShellOptions<cp.SpawnOptions>;
-export type BsmExecOptions = BsmShellOptions<cp.ExecOptions>;
+export type BsmExecOptions = BsmShellOptions<cp.ExecFileOptions>;
 
-function updateCommand(command: string, options: BsmSpawnOptions) {
-    if (options?.args) {
-        command += typeof(options.args) === "string"
-            ? ` ${options.args}`
-            : ` ${options.args.join(" ")}`;
+type Invocation = { file: string; args: string[] };
+
+/**
+ * The program and its arguments, run without a shell: each argument reaches the program exactly
+ * as given, so paths, names and launch commands containing `$(…)`, backticks, quotes or spaces are
+ * never interpreted. Under Flatpak, `flatpak-spawn --host` takes the same argument array.
+ */
+function buildInvocation(file: string, options: BsmShellOptions<cp.SpawnOptions | cp.ExecFileOptions>): Invocation {
+    const args = options.args ?? [];
+
+    if (process.platform === "linux" && options.flatpak?.host) {
+        const env = options.options?.env ?? {};
+        const envArgs = (options.flatpak.env ?? [])
+            .filter(envName => env[envName])
+            .map(envName => `--env=${envName}=${env[envName]}`);
+        return { file: "flatpak-spawn", args: ["--host", ...envArgs, file, ...args] };
     }
 
-    if (process.platform === "linux") {
-        // "/bin/sh" does not see flatpak-spawn
-        // All distros should support "bash" by default
-        options.options.shell = "bash";
-
-        if (options?.flatpak?.host) {
-            const envArgs = (options?.flatpak?.env && options?.options?.env)
-                && options.flatpak.env
-                    .filter(envName => options.options.env[envName])
-                    .map(envName =>
-                         `--env=${envName}="${options.options.env[envName]}"`
-                    )
-                    .join(" ");
-            command = `flatpak-spawn --host ${envArgs || ""} ${command}`;
-        }
-    }
-
-    return command;
+    return { file, args };
 }
 
-function logValues(shell: "spawn" | "exec", command: string, options?: BsmShellOptions<cp.SpawnOptions | cp.ExecOptions>) {
+function logValues(kind: "spawn" | "exec", invocation: Invocation, options?: BsmShellOptions<cp.SpawnOptions | cp.ExecFileOptions>) {
     const platform = process.platform === "win32" ? "Windows" : "Linux";
     const optionsLog = options?.log || 0;
     const launchToken = options?.options?.env?.[BSM_LAUNCH_TOKEN_ENV];
-    const loggedCommand = typeof launchToken === "string" && launchToken.length > 0
-        ? command.replaceAll(launchToken, "[REDACTED]")
-        : command;
+    const redact = (value: string) => (typeof launchToken === "string" && launchToken.length > 0
+        ? value.replaceAll(launchToken, "[REDACTED]")
+        : value);
+    // JSON keeps the argument boundaries visible in the log
+    const loggedCommand = JSON.stringify([invocation.file, ...invocation.args].map(redact));
 
     if ((optionsLog & BsmShellLog.EnvVariables) > 0) {
         const loggedEnvironment = launchToken
             ? { ...options?.options?.env, [BSM_LAUNCH_TOKEN_ENV]: "[REDACTED]" }
             : options?.options?.env;
-        log.info(platform, shell, "env", loggedEnvironment);
+        log.info(platform, kind, "env", loggedEnvironment);
     }
 
     if ((optionsLog & BsmShellLog.Command) > 0) {
-        log.info(platform, shell, "command\n>", loggedCommand);
+        log.info(platform, kind, "argv\n>", loggedCommand);
     }
 }
 
-export function bsmSpawn(command: string, options?: BsmSpawnOptions) {
+/** Starts `file` with `options.args`, never through a shell (`shell` is always false). */
+export function bsmSpawn(file: string, options?: BsmSpawnOptions) {
     options = options || {};
-    options.options = options.options || {};
-    command = updateCommand(command, options);
+    const invocation = buildInvocation(file, options);
 
-    logValues("spawn", command, options);
+    logValues("spawn", invocation, options);
 
-    return cp.spawn(command, options.options);
+    return cp.spawn(invocation.file, invocation.args, { ...options.options, shell: false });
 }
 
-export function bsmExec(command: string, options?: BsmExecOptions): Promise<{
+/** Runs `file` with `options.args`, never through a shell, and collects its output. */
+export function bsmExec(file: string, options?: BsmExecOptions): Promise<{
     stdout: string;
     stderr: string;
 }> {
     options = options || {};
-    options.options = options.options || {};
-    command = updateCommand(command, options);
+    const invocation = buildInvocation(file, options);
 
-    logValues("exec", command, options);
+    logValues("exec", invocation, options);
 
     return new Promise((resolve, reject) => {
-        const execOptions: cp.ExecOptionsWithStringEncoding = {
+        const execOptions: cp.ExecFileOptionsWithStringEncoding = {
             ...options.options,
+            shell: false,
             encoding: "utf8",
         };
 
-        cp.exec(command, execOptions, (error, stdout, stderr) => {
+        cp.execFile(invocation.file, invocation.args, execOptions, (error, stdout, stderr) => {
             if (error) { return reject(error); }
             resolve({ stdout, stderr });
         });

@@ -3,13 +3,11 @@ import { pathExist, resolveGUIDPath } from "../helpers/fs.helpers";
 import log from "electron-log";
 import { lstat } from "fs-extra";
 import { tryit } from "../../shared/helpers/error.helpers";
-import { app, shell } from "electron";
+import { shell } from "electron";
 import { isProcessRunning } from "../helpers/process-table";
 import { sToMs } from "../../shared/helpers/time.helpers";
 import { execOnOs } from "../helpers/env.helpers";
-import { UtilsService } from "./utils.service";
-import { exec } from "child_process";
-import { CustomError } from "shared/models/exceptions/custom-error.class";
+import { CustomError, CustomErrorCodes } from "shared/models/exceptions/custom-error.class";
 import { BSLaunchError } from "shared/models/bs-launch";
 
 const { list } = (execOnOs({ win32: () => require("regedit-rs") }, true) ?? {}) as typeof import("regedit-rs");
@@ -25,13 +23,9 @@ export class OculusService {
     }
 
 
-    private readonly utils: UtilsService;
-
     private oculusLibraries: OculusLibrary[];
 
-    private constructor() {
-        this.utils = UtilsService.getInstance();
-    }
+    private constructor() {}
 
     public async getOculusLibs(): Promise<OculusLibrary[]> {
         if (process.platform !== "win32") {
@@ -216,28 +210,9 @@ export class OculusService {
             return;
         }
 
-        const exePath = path.join(this.utils.getAssetsScriptsPath(), "oculus-allow-dev-sideloaded.exe");
-
-        return new Promise((resolve, reject) => {
-            log.info("Enabling sideloaded apps");
-            const process = exec(`"${exePath}" --log-path "${path.join(app.getPath("logs"), "oculus-allow-dev-sideloaded.log")}"`);
-            process.on("exit", code => {
-                if(code === 0){
-                    resolve();
-                } else {
-                    reject(new Error(`Failed to enable sideloaded apps, exit code: ${code}`));
-                }
-            });
-
-            process.on("error", err => {
-                log.error("Error while enabling sideloaded apps", err);
-                reject(err);
-            });
-
-            process.stdout.on("data", data => {
-                log.info(data.toString?.() ?? data);
-            });
-        })
+        // This fork supports only the Steam Frame (Linux). The helper needs administrator rights,
+        // which the inherited code got through cmd.exe; no process is started instead.
+        throw new CustomError("Enabling Oculus sideloaded apps is not supported in this build", CustomErrorCodes.UNKNOWN_ERROR);
     }
 }
 

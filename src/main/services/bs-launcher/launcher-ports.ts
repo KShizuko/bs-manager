@@ -38,6 +38,7 @@ export function defaultGameLauncherPorts(): GameLauncherPorts {
     };
 }
 
+// No shell on any platform: the plan is already a program and its arguments.
 export function spawnLaunchPlan(plan: LaunchPlan, cwd: string): ChildProcess {
     const spawnOptions: SpawnOptions = {
         detached: true,
@@ -46,11 +47,6 @@ export function spawnLaunchPlan(plan: LaunchPlan, cwd: string): ChildProcess {
         stdio: "ignore",
     };
 
-    if (plan.args.includes("--verbose")){
-        spawnOptions.windowsVerbatimArguments = true;
-    }
-
-    spawnOptions.shell = true; // For windows to spawn properly
     return bsmSpawn(plan.cmdlet, {
         args: plan.args, options: spawnOptions, log: BsmShellLog.Command,
         flatpak: { host: !!plan.hostEnvKeys, env: plan.hostEnvKeys },

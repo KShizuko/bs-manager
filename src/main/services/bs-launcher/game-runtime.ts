@@ -9,18 +9,20 @@ export type ProtonConfig = {
     nixOS: boolean;
 };
 
+// Commands are argument arrays (program first) that are run without a shell, so paths and names
+// are passed literally whatever characters they contain.
 export interface GameRuntime {
     readonly supportsElevation: boolean;
-    runCommand(exePath: string): string;
-    prefixCommand(exePath: string): string;
+    runCommand(exePath: string): string[];
+    prefixCommand(exePath: string): string[];
     gameEnv(launchMods: LaunchMod[], gameFolder: string): Record<string, string>;
     prefixEnv(): Record<string, string>;
 }
 
 export const windowsNativeRuntime: GameRuntime = {
     supportsElevation: true,
-    runCommand: exePath => `"${exePath}"`,
-    prefixCommand: exePath => `"${exePath}"`,
+    runCommand: exePath => [exePath],
+    prefixCommand: exePath => [exePath],
     gameEnv: () => ({}),
     prefixEnv: () => ({}),
 };
@@ -38,8 +40,8 @@ function launchModsEnv(launchMods: LaunchMod[], gameFolder: string): Record<stri
 
 export function protonRuntime(config: ProtonConfig): GameRuntime {
     const proton = config.nixOS
-        ? `steam-run "${config.protonPath}"`
-        : `"${config.protonPath}"`;
+        ? ["steam-run", config.protonPath]
+        : [config.protonPath];
     const prefixEnv = () => ({
         STEAM_COMPAT_DATA_PATH: config.compatDataPath,
         STEAM_COMPAT_CLIENT_INSTALL_PATH: config.steamPath,
@@ -47,8 +49,8 @@ export function protonRuntime(config: ProtonConfig): GameRuntime {
 
     return {
         supportsElevation: false,
-        runCommand: exePath => `${proton} run "${exePath}"`,
-        prefixCommand: exePath => `${proton} runinprefix "${exePath}"`,
+        runCommand: exePath => [...proton, "run", exePath],
+        prefixCommand: exePath => [...proton, "runinprefix", exePath],
         prefixEnv,
         gameEnv: (launchMods, gameFolder) => ({
             ...prefixEnv(),
@@ -73,8 +75,11 @@ export function protonRuntime(config: ProtonConfig): GameRuntime {
 export function bsArm64Runtime(config: ProtonConfig, launchScript: string): GameRuntime {
     return {
         ...protonRuntime(config),
-        runCommand: exePath => `bash "${launchScript}" launch "${path.dirname(exePath)}"`
-            + ` --prefix "${config.compatDataPath}" --proton "${path.dirname(config.protonPath)}" --`,
+        // bash runs the script file; the paths are its arguments, not shell code
+        runCommand: exePath => [
+            "bash", launchScript, "launch", path.dirname(exePath),
+            "--prefix", config.compatDataPath, "--proton", path.dirname(config.protonPath), "--",
+        ],
         gameEnv: launchModsEnv,
     };
 }

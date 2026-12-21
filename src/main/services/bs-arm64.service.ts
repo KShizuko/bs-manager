@@ -172,7 +172,7 @@ export class BsArm64Service {
             (async () => {
                 const versionPath = await this.localVersions.getVersionPath(version);
                 const release = await this.prepareRelease(msg => obs.next(msg));
-                const args = ["install", this.quote(versionPath), ...this.prefixArgs()];
+                const args = ["install", versionPath, ...this.prefixArgs()];
                 if (!options.mods) {
                     args.push("--no-mods");
                 }
@@ -190,7 +190,7 @@ export class BsArm64Service {
                 const dir = installed && await fs.pathExists(path.join(installed.dir, "bs-arm64.sh"))
                     ? installed.dir
                     : (await this.prepareRelease(msg => obs.next(msg))).dir;
-                await this.runInstaller(dir, ["uninstall", this.quote(versionPath), ...this.prefixArgs()], msg => obs.next(msg));
+                await this.runInstaller(dir, ["uninstall", versionPath, ...this.prefixArgs()], msg => obs.next(msg));
             })().then(() => obs.complete(), err => obs.error(err));
         });
     }
@@ -308,7 +308,7 @@ export class BsArm64Service {
         }
 
         progress({ log: `Unpacking into ${this.releasesDir()}` });
-        await this.run(`tar -xzf ${this.quote(tarball)} -C ${this.quote(this.releasesDir())}`, progress);
+        await this.run("tar", ["-xzf", tarball, "-C", this.releasesDir()], progress);
         await fs.remove(tarball);
         return { tag: release.tag_name, dir };
     }
@@ -335,12 +335,12 @@ export class BsArm64Service {
     // === Installer === //
 
     private prefixArgs(): string[] {
-        return ["--prefix", this.quote(this.linux.getCompatDataPath()), "--proton", this.quote(this.linux.getProtonFolder())];
+        return ["--prefix", this.linux.getCompatDataPath(), "--proton", this.linux.getProtonFolder()];
     }
 
     private async runInstaller(dir: string, args: string[], progress: (p: BsArm64Progress) => void): Promise<void> {
         try {
-            await this.run(`bash ${this.quote(path.join(dir, "bs-arm64.sh"))} ${args.join(" ")}`, progress);
+            await this.run("bash", [path.join(dir, "bs-arm64.sh"), ...args], progress);
         } catch (error) {
             throw CustomError.fromError(error as Error, BsArm64Error.INSTALLER_FAILED, (error as Error)?.message);
         }
@@ -352,14 +352,16 @@ export class BsArm64Service {
             return undefined;
         }
         const lines: string[] = [];
-        await this.runInstaller(release.dir, ["status", this.quote(versionPath), ...this.prefixArgs(), "--json"],
+        await this.runInstaller(release.dir, ["status", versionPath, ...this.prefixArgs(), "--json"],
             p => p.log && lines.push(p.log));
         return parseBsArm64Result(lines);
     }
 
-    private run(command: string, progress: (p: BsArm64Progress) => void): Promise<void> {
+    // No shell: the paths (version folder, prefix, release) are plain arguments
+    private run(file: string, args: string[], progress: (p: BsArm64Progress) => void): Promise<void> {
         return new Promise((resolve, reject) => {
-            const child = bsmSpawn(command, {
+            const child = bsmSpawn(file, {
+                args,
                 log: BsmShellLog.Command,
                 flatpak: { host: IS_FLATPAK },
             });
@@ -386,9 +388,5 @@ export class BsArm64Service {
 
     private async readInstalledRelease(versionPath: string): Promise<InstalledRelease | undefined> {
         return fs.readJson(path.join(versionPath, RELEASE_FILE)).catch((): undefined => undefined);
-    }
-
-    private quote(value: string): string {
-        return `'${value.replaceAll("'", `'"'"'`)}'`;
     }
 }

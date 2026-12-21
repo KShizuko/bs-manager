@@ -59,7 +59,10 @@ export interface IpcChannelMapping {
     /* ** bs-launcher-ipcs ** */
     "create-launch-shortcut": { request: { options: LaunchOption, steamShortcut?: boolean }, response: boolean };
     "bs-launch.need-start-as-admin": { request: void, response: boolean };
-    "bs-launch.launch": { request: LaunchOption, response: BSLaunchEventData };
+    // The launch command never travels with a launch: main reads the version's confirmed one
+    "bs-launch.launch": { request: Omit<LaunchOption, "command">, response: BSLaunchEventData };
+    "bs-launch.set-command": { request: { version: BSVersion, command: string }, response: boolean };
+    "bs-launch.get-command": { request: BSVersion, response: string };
     "bs-launch.shortcut": { request: void, response: BSLaunchEventData };
 
     /* ** bs-maps-ipcs ** */
@@ -178,7 +181,8 @@ export interface IpcChannelMapping {
     "enable-oculus-sideloaded-apps": { request: void, response: void };
 
     /* ** vr-runtime.ipcs ** */
-    "vr-runtime.get-active": { request: string | void, response: VrRuntime };
+    // The version whose saved launch command may select a runtime; main reads the command itself
+    "vr-runtime.get-active": { request: BSVersion, response: VrRuntime };
 
     /* ** OTHERS (if your IPC channel is not in a "-ipcs" file, put it here) ** */
     "shortcut-launch-options": { request: void, response: LaunchOption };

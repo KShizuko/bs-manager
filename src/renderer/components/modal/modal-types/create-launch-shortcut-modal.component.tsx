@@ -29,7 +29,8 @@ export const CreateLaunchShortcutModal: ModalComponent<{ steamShortcut: boolean,
     const [steamShortcut, setSteamShortcut] = useState(false);
 
     const completeModal = () => {
-        // Shortcuts keep launch mods only; main doesn't save an advanced launch command for them.
+        // Shortcuts keep launch mods only. Like Play, they start with the launch command main saved
+        // for the version after the user confirmed it; the shortcut never holds one.
         const shortcutLaunchOption: LaunchOption = {
             version: launchOption.version,
             launchMods: isOculusVersion ? (launchOption.launchMods ?? []).filter(mod => mod !== LaunchMods.OCULUS) : launchOption.launchMods,

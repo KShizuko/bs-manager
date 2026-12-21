@@ -3,16 +3,14 @@ import path from "path";
 import { URL } from "url";
 import log from "electron-log";
 import { WindowManagerService } from "./window-manager.service";
+import { displayableText } from "../helpers/displayable-text.helpers";
 
 const MAX_DISPLAYED_LINK_LENGTH = 300;
 
 // The link is shown as plain text. Control, format (bidirectional overrides, zero-width) and
 // line/paragraph separator characters are dropped so that it reads as what it is.
 export function displayableLink(link: string): string {
-    const visible = Array.from(link.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ""));
-    return visible.length > MAX_DISPLAYED_LINK_LENGTH
-        ? `${visible.slice(0, MAX_DISPLAYED_LINK_LENGTH).join("")}…`
-        : visible.join("");
+    return displayableText(link, MAX_DISPLAYED_LINK_LENGTH);
 }
 
 export class DeepLinkService {

@@ -20,8 +20,8 @@ is never upstreamed.
 
 The inherited code doesn't meet all of this yet. Open audit findings include:
 - the ARM64 tab fetching `releases/latest`;
-- OneClick links (`bsplaylist://` fetches any URL once confirmed), and the launch IPC still accepting a command;
-- IPC handlers that don't yet validate every argument, and shell spawning;
+- OneClick links (`bsplaylist://` fetches any URL once confirmed);
+- IPC handlers that don't yet validate every argument;
 - the updater, which points at Zagrios' releases;
 - the map search cache (`song_details_cache_v1.gz`), fetched from Zagrios' beat-saber-scraped-maps master;
 - the `allowBuilds` entries, which have no stated reasons yet.

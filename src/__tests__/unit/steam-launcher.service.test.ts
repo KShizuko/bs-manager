@@ -291,7 +291,7 @@ describe("SteamLauncherService launch events and plan", () => {
         expect(ports.bsArm64.getLaunchScript).toHaveBeenCalledWith(BS_FOLDER);
         expect(plannedLaunch(ports).plan).toMatchObject({
             cmdlet: "gamemoderun",
-            args: [`bash "/cache/bs-arm64/bs-arm64.sh" launch "${BS_FOLDER}" --prefix "/bsm/compatdata" --proton "/proton" --`],
+            args: ["bash", "/cache/bs-arm64/bs-arm64.sh", "launch", BS_FOLDER, "--prefix", "/bsm/compatdata", "--proton", "/proton", "--"],
         });
     });
 
@@ -308,7 +308,7 @@ describe("SteamLauncherService launch events and plan", () => {
         expect(cwd).toBe(BS_FOLDER);
         expect(plan).toMatchObject({
             cmdlet: "gamemoderun",
-            args: [`"/proton/proton" run "${BS_EXE}"`],
+            args: ["/proton/proton", "run", BS_EXE],
             env: {
                 SteamAppId: "620980",
                 STEAM_COMPAT_DATA_PATH: "/bsm/compatdata",

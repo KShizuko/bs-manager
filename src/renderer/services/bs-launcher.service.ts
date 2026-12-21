@@ -45,7 +45,6 @@ export class BSLauncherService {
         return {
             version,
             launchMods: this.config.get("launch-mods") ?? [],
-            command: this.config.get<string>("launch-command") || "",
         }
     }
 
@@ -100,6 +99,31 @@ export class BSLauncherService {
         await lastValueFrom(this.ipcService.sendV2("enable-oculus-sideloaded-apps"));
     }
 
+    /** The launch command main saved for this version, or an empty text. */
+    public getLaunchCommand(version: BSVersion): Observable<string> {
+        return this.ipcService.sendV2("bs-launch.get-command", version);
+    }
+
+    /**
+     * Asks main to save the Launch tab's command for this version. Main shows its own confirmation
+     * with the exact text when it changed; false means the user declined or main refused it.
+     */
+    private async saveLaunchCommand(version: BSVersion, command?: string): Promise<boolean> {
+        if (command === undefined) {
+            return true;
+        }
+        try {
+            return await lastValueFrom(this.ipcService.sendV2("bs-launch.set-command", { version, command }));
+        } catch (err) {
+            const code = (err as CustomError)?.code;
+            this.notificationService.notifyError({
+                title: "notifications.bs-launch.errors.titles.UNKNOWN_ERROR",
+                desc: code?.startsWith("generic.") ? code : "notifications.bs-launch.errors.msg.UNKNOWN_ERROR",
+            });
+            return false;
+        }
+    }
+
     private async confirmVrRuntime(launchOptions: LaunchOption): Promise<boolean> {
         const bypassesOpenXr = [LaunchMods.OCULUS, LaunchMods.FPFC, LaunchMods.EDITOR]
             .some(launchMod => launchOptions.launchMods?.includes(launchMod));
@@ -109,7 +133,8 @@ export class BSLauncherService {
             return true;
         }
 
-        const activeRuntime = await lastValueFrom(this.ipcService.sendV2("vr-runtime.get-active", launchOptions.command))
+        // Main applies the version's saved launch command (it may select a runtime) itself
+        const activeRuntime = await lastValueFrom(this.ipcService.sendV2("vr-runtime.get-active", launchOptions.version))
             .catch(() => VrRuntime.UNKNOWN);
         if (![VrRuntime.NOT_SET, VrRuntime.UNKNOWN].includes(activeRuntime)) {
             return true;
@@ -127,8 +152,10 @@ export class BSLauncherService {
         return true;
     }
 
+    // Never sends a command: main launches with the one saved for the version
     private sendLaunch(launchOptions: LaunchOption): Observable<BSLaunchEventData>{
-        return this.ipcService.sendV2("bs-launch.launch", launchOptions);
+        const { version, launchMods, admin } = launchOptions;
+        return this.ipcService.sendV2("bs-launch.launch", { version, launchMods, admin });
     }
 
     private withLaunchState(launchOptions: LaunchOption, launchFactory: () => Observable<BSLaunchEventData>): Observable<BSLaunchEventData> {
@@ -161,8 +188,13 @@ export class BSLauncherService {
             .pipe(switchMap(shouldLaunch => shouldLaunch ? this.ipcService.sendV2("bs-launch.shortcut") : EMPTY)));
     }
 
-    public launch(launchOptions: LaunchOption): Observable<BSLaunchEventData> {
-        return this.withLaunchState(launchOptions, () => from(this.confirmVrRuntime(launchOptions)).pipe(
+    /**
+     * @param command - the Launch tab's command, saved for the version (after main's confirmation)
+     * before the launch; undefined launches with the command already saved.
+     */
+    public launch(launchOptions: LaunchOption, command?: string): Observable<BSLaunchEventData> {
+        return this.withLaunchState(launchOptions, () => from(this.saveLaunchCommand(launchOptions.version, command)).pipe(
+            switchMap(saved => (saved ? from(this.confirmVrRuntime(launchOptions)) : of(false))),
             switchMap(shouldLaunch => {
                 if (!shouldLaunch) {
                     return EMPTY;

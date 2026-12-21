@@ -89,7 +89,9 @@ describe("BSLauncherService launch shortcuts", () => {
                 }),
             },
             remoteVersion: { getVersionDetails: jest.fn().mockResolvedValue({ BSVersion: "1.45.2", ReleaseImg: "release.jpg" }) },
+            launchCommands: { get: jest.fn().mockResolvedValue(undefined), set: jest.fn().mockResolvedValue(undefined) },
             shortcutLaunches: new Map(),
+            commandConfirmationPending: false,
         };
         Object.assign(service as any, mocks);
         return { service, createdWindows, ...mocks };
@@ -253,6 +255,186 @@ describe("BSLauncherService launch shortcuts", () => {
 
             expect(dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
             expect(windows.openWindow).not.toHaveBeenCalled();
+        });
+
+        it("launches like Play, with the command confirmed for the version, read at launch time", async () => {
+            const { service, shortcuts, launchCommands } = buildService();
+            shortcuts.get.mockResolvedValue({ version: { BSVersion: "1.45.2", name: "My version" }, launchMods: [LaunchMods.FPFC] });
+            const launch = jest.spyOn(service, "launch").mockReturnValue(of({ type: "BS_LAUNCHED" } as any));
+            await service.openLaunchShortcut(SHORTCUT_ID);
+            launchCommands.get.mockResolvedValue("MANGOHUD=1 gamemoderun %command%");
+
+            await lastValueFrom(service.launchPendingShortcut(7));
+
+            expect(launchCommands.get).toHaveBeenCalledWith("folder:My version");
+            expect(launch).toHaveBeenCalledWith({
+                version: expect.objectContaining({ path: "/versions/My version" }),
+                launchMods: [LaunchMods.FPFC],
+                command: "MANGOHUD=1 gamemoderun %command%",
+            });
+        });
+    });
+
+    describe("launch from the renderer", () => {
+        it("ignores a command from the renderer and launches with the version's confirmed one", async () => {
+            const { service, launchCommands } = buildService();
+            launchCommands.get.mockResolvedValue("MANGOHUD=1 %command%");
+            const launch = jest.spyOn(service, "launch").mockReturnValue(of({ type: "BS_LAUNCHED" } as any));
+
+            await lastValueFrom(service.launchFromRenderer({ ...launchOptions, admin: true }));
+
+            expect(launchCommands.get).toHaveBeenCalledWith("folder:My version");
+            expect(launch).toHaveBeenCalledTimes(1);
+            expect(launch).toHaveBeenCalledWith({
+                version: expect.objectContaining({ path: "/versions/My version", ReleaseImg: "release.jpg" }),
+                // The legacy skip_steam option isn't taken from the renderer either
+                launchMods: [LaunchMods.FPFC, LaunchMods.PROTON_LOGS],
+                admin: true,
+                command: "MANGOHUD=1 %command%",
+            });
+        });
+
+        it("launches without a command when none was confirmed, whatever the renderer sent", async () => {
+            const { service } = buildService();
+            const launch = jest.spyOn(service, "launch").mockReturnValue(of({ type: "BS_LAUNCHED" } as any));
+
+            await lastValueFrom(service.launchFromRenderer(launchOptions));
+
+            const [launched] = launch.mock.calls[0];
+            expect(launched.command).toBeUndefined();
+            expect(launched.admin).toBe(false);
+        });
+
+        it("uses the installed Steam version's own command for a Steam request", async () => {
+            const { service, launchCommands } = buildService();
+            const launch = jest.spyOn(service, "launch").mockReturnValue(of({ type: "BS_LAUNCHED" } as any));
+
+            await lastValueFrom(service.launchFromRenderer({ version: { BSVersion: "1.40.8", steam: true, path: "/elsewhere" }, launchMods: [] }));
+
+            expect(launchCommands.get).toHaveBeenCalledWith("steam");
+            expect(launch.mock.calls[0][0].version.path).toBe("/steam/Beat Saber");
+        });
+
+        it("launches nothing for a version that is not installed", async () => {
+            const { service } = buildService();
+            const launch = jest.spyOn(service, "launch");
+
+            await expect(lastValueFrom(service.launchFromRenderer({ version: { BSVersion: "1.29.1", name: "../../evil" } }))).rejects.toThrow("not installed");
+
+            expect(launch).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("launch command changes", () => {
+        const parent = { id: "requesting window" } as any;
+        const COMMAND = "PROTON_ENABLE_WAYLAND=1 gamemoderun %command% --flag";
+
+        it("saves a new command only after main's own confirmation, parented to the requesting window", async () => {
+            const { service, launchCommands } = buildService();
+            (dialog.showMessageBox as jest.Mock).mockResolvedValueOnce({ response: 0 });
+
+            await expect(service.setLaunchCommand({ version: launchOptions.version, command: ` ${COMMAND} ` }, parent)).resolves.toBe(true);
+
+            expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+            expect(dialog.showMessageBox).toHaveBeenCalledWith(parent, expect.objectContaining({
+                type: "warning",
+                detail: expect.stringContaining(`\n\n${COMMAND}\n\n`),
+                cancelId: 1,
+                defaultId: 1,
+            }));
+            expect(launchCommands.set).toHaveBeenCalledWith("folder:My version", COMMAND);
+        });
+
+        it("saves nothing when the user cancels", async () => {
+            const { service, launchCommands } = buildService();
+            (dialog.showMessageBox as jest.Mock).mockResolvedValueOnce({ response: 1 });
+
+            await expect(service.setLaunchCommand({ version: launchOptions.version, command: COMMAND }, parent)).resolves.toBe(false);
+
+            expect(launchCommands.set).not.toHaveBeenCalled();
+        });
+
+        it("clears the command without a confirmation", async () => {
+            const { service, launchCommands } = buildService();
+
+            await expect(service.setLaunchCommand({ version: launchOptions.version, command: "  " }, parent)).resolves.toBe(true);
+
+            expect(dialog.showMessageBox).not.toHaveBeenCalled();
+            expect(launchCommands.set).toHaveBeenCalledWith("folder:My version", "");
+        });
+
+        it("doesn't ask again for the command already confirmed", async () => {
+            const { service, launchCommands } = buildService();
+            launchCommands.get.mockResolvedValue(COMMAND);
+
+            await expect(service.setLaunchCommand({ version: launchOptions.version, command: COMMAND }, parent)).resolves.toBe(true);
+
+            expect(dialog.showMessageBox).not.toHaveBeenCalled();
+            expect(launchCommands.set).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["a bidi override", "gamemoderun\u202E %command%"],
+            ["a zero-width space", "LD_PRELOAD=\u200B/tmp/x.so %command%"],
+            ["a line break", "gamemoderun %command%\nrm -rf ~"],
+            ["too much text", `FOO=${"a".repeat(1000)} %command%`],
+            ["an unclosed quote", `gamemoderun "x %command%`],
+            ["a no-break space", "gamemoderun\u00A0%command%"],
+            ["a Hangul filler", "gamemoderun \u3164 %command%"],
+            ["an empty program", `"" %command%`],
+            ["an option as the program", "--fullscreen %command%"],
+            ["an assignment as the program", `"A B=c" %command%`],
+            ["not a string", 42],
+        ])("refuses %s without asking or saving", async (_, command) => {
+            const { service, launchCommands } = buildService();
+
+            await expect(service.setLaunchCommand({ version: launchOptions.version, command: command as string }, parent)).rejects.toThrow();
+
+            expect(dialog.showMessageBox).not.toHaveBeenCalled();
+            expect(launchCommands.set).not.toHaveBeenCalled();
+        });
+
+        it("accepts game arguments without %command% and env values only", async () => {
+            const { service, launchCommands } = buildService();
+
+            await expect(service.setLaunchCommand({ version: launchOptions.version, command: "-screen-fullscreen 0" }, parent)).resolves.toBe(true);
+            await expect(service.setLaunchCommand({ version: launchOptions.version, command: "FDM_DEBUG=enable,hi" }, parent)).resolves.toBe(true);
+
+            expect(launchCommands.set).toHaveBeenCalledTimes(2);
+        });
+
+        it("reads the saved command of an installed version for the Launch tab, or an empty text", async () => {
+            const { service, launchCommands } = buildService();
+            launchCommands.get.mockResolvedValueOnce(COMMAND).mockResolvedValueOnce(undefined);
+
+            await expect(service.getLaunchCommand(launchOptions.version)).resolves.toBe(COMMAND);
+            await expect(service.getLaunchCommand(steamVersion)).resolves.toBe("");
+            await expect(service.getLaunchCommand({ BSVersion: "1.29.1", name: "Removed" })).rejects.toThrow("not installed");
+            expect(launchCommands.get.mock.calls).toEqual([["folder:My version"], ["steam"]]);
+        });
+
+        it("refuses a version that is not installed", async () => {
+            const { service, launchCommands } = buildService();
+
+            await expect(service.setLaunchCommand({ version: { BSVersion: "1.29.1", name: "Removed" }, command: COMMAND }, parent)).rejects.toThrow("not installed");
+
+            expect(dialog.showMessageBox).not.toHaveBeenCalled();
+            expect(launchCommands.set).not.toHaveBeenCalled();
+        });
+
+        it("asks one question at a time", async () => {
+            const { service, launchCommands } = buildService();
+            let answer: (value: { response: number }) => void;
+            (dialog.showMessageBox as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+
+            const first = service.setLaunchCommand({ version: launchOptions.version, command: COMMAND }, parent);
+            await new Promise(resolve => { setTimeout(resolve, 0); });
+            await expect(service.setLaunchCommand({ version: launchOptions.version, command: "other %command%" }, parent)).rejects.toThrow("waiting for confirmation");
+
+            answer({ response: 0 });
+            await expect(first).resolves.toBe(true);
+            expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+            expect(launchCommands.set).toHaveBeenCalledTimes(1);
         });
     });
 });

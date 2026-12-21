@@ -16,21 +16,23 @@ beforeEach(() => {
 });
 
 describe("spawnLaunchPlan", () => {
-    it("spawns a detached shell command that ignores stdio, so it can be unrefed on quit", () => {
-        spawnLaunchPlan({ cmdlet: "\"C:/Beat Saber/Beat Saber.exe\"", args: ["fpfc"], env: { FOO: "bar" } }, "C:/Beat Saber");
+    it("spawns a detached program without a shell that ignores stdio, so it can be unrefed on quit", () => {
+        spawnLaunchPlan({ cmdlet: "C:/Beat Saber/Beat Saber.exe", args: ["fpfc"], env: { FOO: "bar" } }, "C:/Beat Saber");
 
-        expect(bsmSpawn).toHaveBeenCalledWith("\"C:/Beat Saber/Beat Saber.exe\"", {
+        expect(bsmSpawn).toHaveBeenCalledWith("C:/Beat Saber/Beat Saber.exe", {
             args: ["fpfc"],
-            options: { detached: true, cwd: "C:/Beat Saber", env: { FOO: "bar" }, stdio: "ignore", shell: true },
+            options: { detached: true, cwd: "C:/Beat Saber", env: { FOO: "bar" }, stdio: "ignore" },
             log: 1,
             flatpak: { host: false, env: undefined },
         });
     });
 
-    it("keeps verbose arguments verbatim on Windows", () => {
-        spawnLaunchPlan({ cmdlet: "gamemoderun", args: ["\"C:/Beat Saber/Beat Saber.exe\"", "--verbose"], env: {} }, "C:/Beat Saber");
+    it("passes verbose launches as separate, quoted-as-needed arguments", () => {
+        spawnLaunchPlan({ cmdlet: "gamemoderun", args: ["C:/Beat Saber/Beat Saber.exe", "--verbose"], env: {} }, "C:/Beat Saber");
 
-        expect((bsmSpawn as jest.Mock).mock.calls[0][1].options.windowsVerbatimArguments).toBe(true);
+        const { options } = (bsmSpawn as jest.Mock).mock.calls[0][1];
+        expect(options.windowsVerbatimArguments).toBeUndefined();
+        expect(options.shell).toBeUndefined();
     });
 
     it("spawns on the Flatpak host, forwarding exactly the planned env keys", () => {

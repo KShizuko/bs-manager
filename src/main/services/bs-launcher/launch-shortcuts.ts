@@ -10,7 +10,9 @@ import { LaunchMod, LaunchMods } from "shared/models/bs-launch/launch-option.int
 // Shortcuts that BSManager creates start `BSManager --launch=<id>`. The id only names a record saved
 // in userData when the shortcut was created, so whatever starts BSManager with an id can't choose a
 // command, executable, path or environment value. Only the user's own Steam library entries and
-// desktop files carry ids: BSManager no longer registers a URL scheme that would launch.
+// desktop files carry ids: BSManager no longer registers a URL scheme that would launch. A shortcut
+// launch applies the launch command the user confirmed for that version (launch-commands.ts),
+// read by main at launch time; the record never holds one.
 
 export const LAUNCH_SHORTCUT_SWITCH = "--launch";
 
@@ -20,8 +22,9 @@ const BS_VERSION_PATTERN = /^\d{1,4}(\.\d{1,4}){1,3}[0-9A-Za-z]{0,8}$/;
 const MAX_FOLDER_NAME_LENGTH = 255;
 const FILE_SCHEMA = 1;
 
-// The launch mods the version page and the shortcut dialog offer. Advanced launch commands and
-// environment values are deliberately not shortcut options; skip_steam is a legacy option with no UI.
+// The launch mods the version page and the shortcut dialog offer, and the only ones main accepts
+// from the renderer for any launch. Launch commands and environment values are deliberately not
+// shortcut options; skip_steam is a legacy option with no UI.
 export const SHORTCUT_LAUNCH_MODS: readonly LaunchMod[] = [
     LaunchMods.OCULUS,
     LaunchMods.FPFC,
@@ -171,7 +174,7 @@ export function resolveLaunchShortcut(record: LaunchShortcutRecord, installedVer
     return { version: installed, launchMods: [...record.launchMods] };
 }
 
-async function writeAtomically(destination: string, data: string): Promise<void> {
+export async function writeAtomically(destination: string, data: string): Promise<void> {
     await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
     const temporary = `${destination}.${randomUUID()}.tmp`;
     try {

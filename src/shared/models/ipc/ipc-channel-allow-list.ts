@@ -31,6 +31,8 @@ const IPC_ROUTES: Record<IpcChannels, true> = {
     "bs-launch.need-start-as-admin": true,
     "bs-launch.launch": true,
     "bs-launch.shortcut": true,
+    "bs-launch.set-command": true,
+    "bs-launch.get-command": true,
     "load-version-maps": true,
     "delete-maps": true,
     "export-maps": true,
