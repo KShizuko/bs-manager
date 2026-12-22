@@ -1,13 +1,18 @@
 # How to install BSManager on the Steam Frame
 
+> [!NOTE]
+> This fork has no release yet. Until then, the command below installs
+> [DaVarga's build](https://github.com/DaVarga/bs-manager), which differs from what
+> [Not included](#not-included) describes.
+
 This fork runs on the Steam Frame (ARM64 SteamOS). Installing it takes one command:
 
 ```sh
 curl -fsSL https://github.com/DaVarga/bs-manager/releases/latest/download/install.sh | bash
 ```
 
-It installs BSManager to `~/Applications/BSManager.AppImage`, adds it to the app menu (a `.desktop`
-entry with icon), and lets BeatSaver's **OneClick** buttons open it.
+It installs BSManager to `~/Applications/BSManager.AppImage` and adds it to the app menu (a `.desktop`
+entry with icon).
 
 There are two ways to run the command. On the Frame itself you type with the on-screen keyboard.
 From a PC over SSH you can use a real keyboard, or just paste.
@@ -115,10 +120,21 @@ mild; for stronger foveation add `FDM_DEBUG=enable,hi %command%` as launch comma
 `FDM_DEBUG=enable VK_INSTANCE_LAYERS=VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection %command%` as launch
 command in the version's **Launch** tab. Don't set it on a native ARM64 version.
 
+## Not included
+
+This build leaves out some of BSManager's features:
+
+- **Maps, playlists and models**, including BeatSaver's and ModelSaber's **OneClick** buttons and
+  `.bplist` files. To use the same maps in several versions, share their `CustomLevels` folder: gear
+  menu → **Shared folders**.
+- **Updates from within the app.** BSManager doesn't look for new versions of itself.
+
+Everything else works as in BSManager, including desktop and Steam shortcuts.
+
 ## Update or remove
 
-- **Update:** run the install command again. BSManager marks itself as **outdated** in its title bar
-  when a new version is out, but it can't update itself yet.
+- **Update:** run the install command again. The list of Beat Saber versions comes with BSManager: a
+  game version newer than that list, Steam's own copy included, isn't shown until BSManager is updated.
 - **Remove:**
   ```sh
   curl -fsSL https://github.com/DaVarga/bs-manager/releases/latest/download/install.sh | bash -s -- --uninstall

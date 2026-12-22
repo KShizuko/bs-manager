@@ -33,6 +33,10 @@ import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { Arm64Slide } from "renderer/components/version-viewer/slides/arm64/arm64-slide.component";
 import { BsArm64Service } from "renderer/services/bs-arm64.service";
 import { BsArm64Status, BsArm64Unsupported } from "shared/models/bs-arm64/bs-arm64.model";
+import { FEATURES } from "shared/features";
+
+// Tabs and slides are matched by position: without the maps and models tabs, mods come right after launch
+const MODS_TAB_INDEX = FEATURES.content ? 3 : 1;
 
 export function VersionViewer() {
 
@@ -214,16 +218,16 @@ export function VersionViewer() {
         <>
             <BsmImage className="absolute w-full h-full top-0 left-0 object-cover" image={state.ReleaseImg || DefautVersionImage} errorImage={DefautVersionImage} />
             <div className="relative flex items-center flex-col w-full h-full text-gray-200 backdrop-blur-lg">
-                <TabNavBar className="my-4" tabIndex={currentTabIndex} tabsText={["misc.launch", "misc.maps", "misc.models", "misc.mods", ...(showArm64Tab ? ["misc.arm64"] : [])]} onTabChange={(i: number) => setCurrentTabIndex(i)} />
+                <TabNavBar className="my-4" tabIndex={currentTabIndex} tabsText={["misc.launch", ...(FEATURES.content ? ["misc.maps", "misc.models"] : []), "misc.mods", ...(showArm64Tab ? ["misc.arm64"] : [])]} onTabChange={(i: number) => setCurrentTabIndex(i)} />
                 <div className="w-full min-h-0 grow flex transition-transform duration-300" style={{ transform: `translate(${-(currentTabIndex * 100)}%, 0)` }}>
                     <LaunchSlide version={state} />
-                    <div className="w-full shrink-0 px-3 pb-3 flex flex-col items-center">
+                    {FEATURES.content && <div className="w-full shrink-0 px-3 pb-3 flex flex-col items-center">
                         <MapsPlaylistsPanel version={state} isActive={currentTabIndex === 1} />
-                    </div>
-                    <div className="w-full shrink-0 px-3 pb-3 flex flex-col items-center">
-                        <ModelsPanel version={state} isActive={currentTabIndex === 2} goToMods={() => setCurrentTabIndex(() => 3)} />
-                    </div>
-                    <ModsSlide ref={modsSlideRef} version={state} isActive={currentTabIndex === 3} onDisclamerDecline={handleModsDisclaimerDecline} />
+                    </div>}
+                    {FEATURES.content && <div className="w-full shrink-0 px-3 pb-3 flex flex-col items-center">
+                        <ModelsPanel version={state} isActive={currentTabIndex === 2} goToMods={() => setCurrentTabIndex(() => MODS_TAB_INDEX)} />
+                    </div>}
+                    <ModsSlide ref={modsSlideRef} version={state} isActive={currentTabIndex === MODS_TAB_INDEX} onDisclamerDecline={handleModsDisclaimerDecline} />
                     {showArm64Tab && <Arm64Slide version={state} status={arm64Status} onStatusChange={loadArm64Status} />}
                 </div>
             </div>

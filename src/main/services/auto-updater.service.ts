@@ -4,6 +4,7 @@ import { gt } from "semver";
 import { Progression } from "main/helpers/fs.helpers";
 import { Observable } from "rxjs";
 import { safeGt } from "shared/helpers/semver.helpers";
+import { FEATURES } from "shared/features";
 
 export class AutoUpdaterService {
     private static instance: AutoUpdaterService;
@@ -21,6 +22,8 @@ export class AutoUpdaterService {
     }
 
     public async isUpdateAvailable(): Promise<boolean> {
+        if (!FEATURES.updater) { return false; }
+
         return autoUpdater.checkForUpdates()
             .then(info => {
                 return !!info?.updateInfo && gt(
@@ -33,6 +36,9 @@ export class AutoUpdaterService {
     }
 
     public async getAvailableUpdate(): Promise<UpdateInfo | null> {
+        // Without an update the title bar shows neither the "outdated" tag nor the update button
+        if (!FEATURES.updater) { return null; }
+
         return autoUpdater.checkForUpdates().then(info => {
                 if (info?.updateInfo && safeGt(info.updateInfo.version, autoUpdater.currentVersion.version)) {
                     return info.updateInfo;

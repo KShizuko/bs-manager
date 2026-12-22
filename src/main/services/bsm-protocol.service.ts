@@ -20,7 +20,9 @@ export class BsmProtocolService {
     private constructor(){
         this.deepLink = DeepLinkService.getInstance();
 
-        this.registerBsmProtocol();
+        // Shortcuts on Linux pass the link to BSManager as an argument, so the system doesn't have to
+        // open these links with it. Desktop shortcuts on Windows (.lnk) point to the link itself.
+        if(process.platform === "win32"){ this.registerBsmProtocol(); }
 
         this.deepLink.addLinkOpenedListener(this.BSM_PROTOCOL, link => {
             if(!isValidUrl(link)){ return; }

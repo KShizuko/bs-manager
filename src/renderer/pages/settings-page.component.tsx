@@ -52,6 +52,7 @@ import { DISCORD_URL } from "shared/constants";
 import { AutoUpdate } from "shared/models/config";
 import { isCloseOnLaunchSupported } from "renderer/helpers/close-on-launch-setting.helper";
 import { SettingFolderInput } from "renderer/components/settings/setting-folder-input.component";
+import { FEATURES } from "shared/features";
 
 export function SettingsPage() {
 
@@ -112,9 +113,12 @@ export function SettingsPage() {
     useEffect(() => {
         loadInstallationFolder();
         loadDownloadersSession();
-        mapsManager.isDeepLinksEnabled().then(enabled => setMapDeepLinksEnabled(() => enabled));
-        playlistsManager.isDeepLinksEnabled().then(enabled => setPlaylistsDeepLinkEnabled(() => enabled));
-        modelsManager.isDeepLinksEnabled().then(enabled => setModelsDeepLinkEnabled(() => enabled));
+        // Asking starts the maps, playlists and models services in the main process
+        if (FEATURES.oneClick) {
+            mapsManager.isDeepLinksEnabled().then(enabled => setMapDeepLinksEnabled(() => enabled));
+            playlistsManager.isDeepLinksEnabled().then(enabled => setPlaylistsDeepLinkEnabled(() => enabled));
+            modelsManager.isDeepLinksEnabled().then(enabled => setModelsDeepLinkEnabled(() => enabled));
+        }
 
         staticConfig.get("proton-folder").then((folder = "") => {
             setProtonFolder(folder);
@@ -423,7 +427,7 @@ export function SettingsPage() {
                     <SettingFolderInput value={protonFolderInput} label={t("pages.settings.proton-folder.title")} canApply={!!protonFolderInput.trim() && protonFolderInput !== protonFolder} onChange={setProtonFolderInput} onApply={() => saveProtonFolder(protonFolderInput)} onChoose={setDefaultProtonFolder} />
                 </SettingContainer>
 
-                <SettingContainer title="pages.settings.additional-content.title" description="pages.settings.additional-content.description">
+                {FEATURES.oneClick && <SettingContainer title="pages.settings.additional-content.title" description="pages.settings.additional-content.description">
                     <SettingContainer id="one-clicks" minorTitle="pages.settings.additional-content.deep-links.sub-title">
                         <div className="bg-light-main-color-1 dark:bg-main-color-1 rounded-md group-one flex justify-between items-center basis-0 py-2 px-3 cursor-pointer mb-1.5" onClick={toogleAllDeepLinks}>
                             <div className="flex items-center gap-2">
@@ -580,7 +584,7 @@ export function SettingsPage() {
                             </li>
                         </ul>
                     </SettingContainer>
-                </SettingContainer>
+                </SettingContainer>}
 
                 <SettingContainer title="pages.settings.language.title" description="pages.settings.language.description">
                     <SettingRadioArray items={languagesItems} selectedItemValue={languageSelected} onItemSelected={handleChangeLanguage} columnCount={2} />
@@ -766,7 +770,7 @@ function AdvancedSettings() {
 
     const advancedItems: Item[] = [];
 
-    if (window.electron.platform === "win32") {
+    if (FEATURES.updater && window.electron.platform === "win32") {
         advancedItems.push({
             checked: autoUpdate === AutoUpdate.ALWAYS,
             text: t.text("pages.settings.advanced.auto-update.title"),

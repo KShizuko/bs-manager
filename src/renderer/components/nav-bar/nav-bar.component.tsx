@@ -16,6 +16,7 @@ import equal from "fast-deep-equal";
 import { BsDownloaderService } from "renderer/services/bs-version-download/bs-downloader.service";
 import { PageStateService } from "renderer/services/page-state.service";
 import { NavBarItem } from "./nav-bar-items/nav-bar-item.component";
+import { FEATURES } from "shared/features";
 
 export function NavBar() {
     const versionManager = useService(BSVersionManagerService);
@@ -43,10 +44,10 @@ export function NavBar() {
         <nav id="nav-bar" className="z-10 flex flex-col h-full max-h-full items-center p-1">
             <BsManagerIcon className="relative aspect-square w-16 h-16 mb-3" />
             <ol id="versions" className="w-fit max-w-[150px] relative left-[2px] grow overflow-y-hidden scrollbar-default hover:overflow-y-scroll">
-                <NavBarItem isActive={route === "/shared"}>
+                {FEATURES.content && <NavBarItem isActive={route === "/shared"}>
                     <SharedNavBarItem />
-                </NavBarItem>
-                <NavBarSpliter />
+                </NavBarItem>}
+                {FEATURES.content && <NavBarSpliter />}
                 {listVersions().map(version => (
                     <BsVersionItem key={JSON.stringify(version)} version={version} />
                 ))}

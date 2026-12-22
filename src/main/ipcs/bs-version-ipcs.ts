@@ -10,9 +10,9 @@ import { FolderLinkerService } from "main/services/folder-linker.service";
 
 const ipc = IpcService.getInstance();
 
-ipc.on("bs-version.get-version-dict", (args, reply) => {
+ipc.on("bs-version.get-version-dict", (_, reply) => {
     const versionsLib = BSVersionLibService.getInstance();
-    reply(versionsLib.getAvailableVersions$(args?.refresh));
+    reply(versionsLib.getAvailableVersions$());
 });
 
 ipc.on("bs-version.installed-versions", (_, reply) => {

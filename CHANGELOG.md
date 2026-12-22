@@ -2,6 +2,12 @@
 [PR Merged since the last release](https://github.com/Zagrios/bs-manager/pulls?q=is%3Apr+is%3Amerged+merged%3A%3E2025-02-03)\
 [PR Merged since the last alpha](https://github.com/Zagrios/bs-manager/pulls?q=is%3Apr+is%3Amerged+merged%3A%3E2025-02-03)
 
+### Steam Frame build
+- Maps, playlists, models, OneClick links and in-app updates are switched off. Sharing the `CustomLevels` folder between versions still works.
+- On Linux, BSManager is no longer registered for `bsmanager://` links. Desktop and Steam shortcuts work as before.
+- The Beat Saber version list and the supporters list come with BSManager instead of being downloaded.
+- The interface uses Arial or the system's sans-serif font instead of a web font.
+
 ## [1.5.2](https://github.com/Zagrios/bs-manager/releases/v1.5.2) (Feb 3, 2025)
 
 ### Fixes

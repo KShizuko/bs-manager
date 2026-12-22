@@ -24,6 +24,7 @@ import { useService } from "renderer/hooks/use-service.hook";
 import { SetupService } from "renderer/services/setup.service";
 import { StaticConfigurationService } from "renderer/services/static-configuration.service";
 import { BSVersionManagerService } from "renderer/services/bs-version-manager.service";
+import { FEATURES } from "shared/features";
 
 export default function App() {
 
@@ -64,7 +65,7 @@ export default function App() {
 
     const checkOneClicks = async () => {
 
-        if (config.get("not-remind-oneclick") === true) {
+        if (!FEATURES.oneClick || config.get("not-remind-oneclick") === true) {
             return;
         }
 
@@ -123,7 +124,7 @@ export default function App() {
                 <div className="bg-light-main-color-2 dark:bg-main-color-2 relative rounded-tl-lg grow overflow-hidden max-w-full">
                     <Routes>
                         <Route path="/bs-version/:versionNumber" element={<VersionViewer />} />
-                        <Route path="/shared" element={<SharedContentsPage />} />
+                        {FEATURES.content && <Route path="/shared" element={<SharedContentsPage />} />}
                         <Route path="/settings" element={<SettingsPage />} />
                         <Route path="*" element={<AvailableVersionsList />} />
                     </Routes>

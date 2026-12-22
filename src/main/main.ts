@@ -27,6 +27,7 @@ import { configureProxy } from './helpers/proxy.helpers';
 import { deleteFileSync, deleteFolderSync } from "./helpers/fs.helpers";
 import { tryit } from "shared/helpers/error.helpers";
 import { AutoUpdate } from "shared/models/config";
+import { FEATURES } from "shared/features";
 
 const isDebug = process.env.NODE_ENV === "development" || process.env.DEBUG_PROD === "true";
 const staticConfig = StaticConfigurationService.getInstance();
@@ -75,12 +76,14 @@ const createWindow = async (window: AppWindow) => {
 };
 
 const initServicesMustBeInitialized = () => {
-    LocalMapsManagerService.getInstance();
-    LocalPlaylistsManagerService.getInstance();
-    LocalModelsManagerService.getInstance();
+    if (FEATURES.content) {
+        LocalMapsManagerService.getInstance();
+        LocalPlaylistsManagerService.getInstance();
+        LocalModelsManagerService.getInstance();
+        SongDetailsCacheService.getInstance();
+    }
     LivShortcut.getInstance();
     BSLauncherService.getInstance();
-    SongDetailsCacheService.getInstance();
 }
 
 const findDeepLinkInArgs = (args: string[]): string => {
@@ -129,7 +132,7 @@ if (!gotTheLock) {
             DeepLinkService.getInstance().dispatchLinkOpened(deepLink);
         } else if (associatedFile) {
             FileAssociationService.getInstance().handleFileAssociation(associatedFile);
-        } else if (process.platform === "linux") {
+        } else if (process.platform === "linux" || !FEATURES.updater) {
             createWindow("index.html");
         } else {
             const configService =  StaticConfigurationService.getInstance();

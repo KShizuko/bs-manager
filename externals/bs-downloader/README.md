@@ -7,13 +7,11 @@ Steam still checks the account's access to the depot and manifest.
 
 ## Build
 
-`assets/scripts/bs-downloader.exe` is committed as a release build, like BSManager's
-other Windows executables. Starting or building BSManager on Windows uses this
-binary without compiling Rust.
+No executable is committed in this fork.
 
 `pnpm run build-rust-scripts` compiles with `--release --locked` and copies the binary
-to `assets/scripts`. Run it after changing the downloader and include the updated
-Windows executable in the commit.
+to `assets/scripts` (on Windows, also BSManager's other two executables). Run it before
+starting or building BSManager and after changing the downloader.
 Rust 1.93.1, a C toolchain and CMake are required for compilation. `Cargo.lock` is
 committed.
 
@@ -42,7 +40,7 @@ The Windows executable can also be cross-compiled on Linux with MinGW-w64 and
 `cargo build --release --locked --target x86_64-pc-windows-gnu`, then copy
 `target/x86_64-pc-windows-gnu/release/bs-downloader.exe` to `assets/scripts` at the
 repository root. Check that it imports only Windows system DLLs and validate it
-on Windows or Wine before replacing the committed executable.
+on Windows or Wine.
 
 The existing Electron packages include the binary. Flatpak runs it inside the
 same sandbox and uses the application's existing network and filesystem grants.

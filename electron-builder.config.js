@@ -46,16 +46,6 @@ const config = {
             "./build/icons/png",
             "./assets/scripts/bs-downloader"
         ],
-        protocols: {
-            name: "BSManager",
-            schemes: [
-                "bsmanager",
-                "beatsaver",
-                "bsplaylist",
-                "modelsaber",
-                "web+bsmap",
-            ],
-        },
     },
     deb: {
         fpm: ["--after-install=build/after-install.sh"],
@@ -95,18 +85,9 @@ const config = {
         buildResources: "assets",
         output: "release/build",
     },
-    publish: {
-        provider: "github",
-        owner: "Zagrios",
-    },
-    fileAssociations: [
-        {
-            ext: "bplist",
-            description: "Beat Saber Playlist (BSManager)",
-            icon: "./assets/bsm_file.ico",
-            role: "Viewer",
-        },
-    ],
+    // The updater is off (src/shared/features.ts). It has to be null: without the key,
+    // electron-builder derives an update feed from the repository in package.json.
+    publish: null,
 };
 
 module.exports = config;

@@ -5,9 +5,9 @@
 #   curl -fsSL .../install.sh | bash -s -- --uninstall
 #
 # Puts the ARM64 AppImage at ~/Applications/BSManager.AppImage (a stable name, so
-# BSManager's auto-updater keeps replacing the same file), adds a menu entry with
-# icon, and registers BSManager for the bsmanager://, beatsaver://, bsplaylist://,
-# modelsaber:// and web+bsmap:// links that BeatSaver's "OneClick" buttons use.
+# installing again replaces the same file) and adds a menu entry with icon. Earlier
+# versions also registered BSManager for bsmanager:// and "OneClick" links; that
+# registration is removed.
 #
 # Options:
 #   --uninstall       remove the AppImage, menu entry and icon (BSManager's data in
@@ -23,7 +23,6 @@ APPIMAGE=$APP_DIR/BSManager.AppImage
 DESKTOP_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/applications
 ICON_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps
 DESKTOP_FILE=$DESKTOP_DIR/bs-manager.desktop
-SCHEMES=(bsmanager beatsaver bsplaylist modelsaber web+bsmap)
 
 log() { echo "==> $*"; }
 die() { echo "error: $*" >&2; exit 1; }
@@ -78,12 +77,11 @@ install_appimage() { # <AppImage>
     grep -q '^Exec="' "$DESKTOP_FILE" || die "unexpected menu entry in the AppImage"
 
     command -v update-desktop-database >/dev/null && update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
-    if command -v xdg-mime >/dev/null; then
-        for scheme in "${SCHEMES[@]}"; do
-            xdg-mime default bs-manager.desktop "x-scheme-handler/$scheme"
-        done
-        log "registered for ${SCHEMES[*]/%/://} links"
-    fi
+    # xdg-mime can't undo `xdg-mime default`, so drop exactly the lines it wrote for BSManager
+    local mimeapps=${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list
+    [ ! -f "$mimeapps" ] || sed -i --follow-symlinks -E \
+        '/^x-scheme-handler\/(bsmanager|beatsaver|bsplaylist|modelsaber|web\+bsmap)=bs-manager(\.desktop)?;?$/d' "$mimeapps" ||
+        log "could not remove the old link registration from $mimeapps"
     log "done: start BSManager from the menu, or run $APPIMAGE"
 }
 

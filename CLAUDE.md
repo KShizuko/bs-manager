@@ -1,11 +1,11 @@
-# bs-manager (supply-chain-hardened fork)
+# bs-manager (Steam Frame fork)
 
 BSManager (Electron + React, TypeScript), forked for the Steam Frame (ARM64 Linux). It downloads
 Beat Saber versions from Steam with the user's Steam login, so it handles credentials, and it
-installs mods, maps and the native ARM64 build (bs-arm64). This fork hardens it. The goal is
-releases built from source in CI with build-provenance attestations. So far there is a build-only
-CI (`.github/workflows/ci.yml`); the release workflow is still to come. It is a permanent fork and
-is never upstreamed.
+installs mods and the native ARM64 build (bs-arm64). The app behaves as upstream's; what this fork
+adds is a controlled supply chain. The goal is releases built from source in CI with
+build-provenance attestations. So far there is a build-only CI (`.github/workflows/ci.yml`); the
+release workflow is still to come. It is a permanent fork and is never upstreamed.
 
 ## Layout
 
@@ -15,18 +15,21 @@ is never upstreamed.
 - `release/app/`: the packaged app's own `package.json` (native modules) and lockfile
 - `electron-builder.config.js`, `electron.vite.config.mts`, `.erb/scripts/`: build and packaging
 - `src/main/services/bs-arm64.service.ts`: the ARM64 tab (installs bs-arm64 into an instance)
+- `src/shared/features.ts`: the features this build leaves out
 
-## Trust model (don't weaken)
+## Approach
 
-The inherited code doesn't meet all of this yet. Open audit findings include:
-- the ARM64 tab fetching `releases/latest`;
-- `bsmanager://` launch links;
-- the raw IPC preload, and shell spawning;
-- the updater, which points at Zagrios' releases;
-- `bs-versions.json` and `patreons.json`, fetched from Zagrios' master;
-- the `allowBuilds` entries, which have no stated reasons yet.
+- Upstream's code is audited and trusted. Keep its behaviour and keep the diff to it small: no
+  hardening, refactoring or rebuilding of the app's internals.
+- Don't break normal use. If reading the code can't show that a change is safe for something people
+  use, don't make it; report it instead.
+- Features the Frame build doesn't use (maps, playlists, models, OneClick links, the updater) are
+  switched off in `src/shared/features.ts`. Their code stays in place; only the places that show or
+  start them read the flags.
+- The system doesn't open `bsmanager://` links with BSManager on Linux. The shortcuts BSManager
+  creates pass such a link as an argument, so handling that argument has to stay.
 
-New code must meet the model, and every change moves existing code towards it.
+## External code (don't weaken)
 
 - npm packages: only through the two lockfiles (registry tarballs with sha512 integrity), installed
   with `--frozen-lockfile`. Install scripts run only for packages listed in the root
@@ -34,32 +37,13 @@ New code must meet the model, and every change moves existing code towards it.
   `preinstall`/`postinstall` scripts (package.json, release/app/package.json). Rust crates: only
   through `Cargo.lock` (`--locked`).
 - The app's own components and tools are bundled or pinned by SHA-256 in this repository, never
-  taken from a remote "latest". That covers bs-arm64, bs-downloader, helper scripts and the
-  version list.
-- Content the user chooses (mods, maps, playlists, models) comes from remote services and can't
-  be pinned here. It is checked against the source's per-file hashes, with every path tied to a
-  hash and confined to the instance; extra files are refused.
-- Steam credentials:
-  - The password and the refresh token reach bs-downloader only as JSON on stdin: never as an
-    argument, an environment variable, a log line or a file.
-  - The token comes back over stdout and stays in the main process. It is stored only through
-    `safeStorage`, never as plain text (`basic_text` is refused).
-  - Neither ever goes to the renderer or a log.
+  taken from a remote "latest". That covers bs-arm64, bs-downloader, the version list and the
+  supporters list. Before a release, update `bs-versions.json` from Zagrios/bs-manager: installed
+  versions that aren't in it aren't shown. No executables are committed; CI builds bs-downloader.
+- Content the user chooses (game versions, mods) comes from its usual services, as in upstream.
 - CI: workflows keep `permissions: {}`. Actions are pinned by full commit SHA. A job that needs a
   permission declares only that one, with the reason in a comment. Node and Rust are the exact,
   checked versions in `.github/toolchains.env`, never the runner image's.
-
-## Security rules for app code
-
-- Linux processes start with `spawn`/`execFile` and argument arrays; no `shell: true`, no
-  `bash -c` with interpolated paths or names.
-- Paths from the renderer, deep links, imported instances or remote JSON are confined: realpath
-  under the managed root, no `..`, no absolute paths.
-- Deep links and other external input never choose a command, an executable, environment values
-  or a path. A launch they start needs a main-process confirmation.
-- IPC: the preload exposes only allow-listed channels; handlers check the sender and validate
-  every argument. `shell.openExternal` gets https URLs only.
-- Remote text is rendered as React text, never as HTML.
 
 ## Commands
 
@@ -91,7 +75,7 @@ New code must meet the model, and every change moves existing code towards it.
   tag fetched from upstream (e.g. `v1.6.0-frame.10`) points at commits whose old workflows would
   publish with a write token.
 - Comments say why (intent, constraint, threat), not what the next line does. Describe upstream
-  neutrally: this fork adds defence in depth; it doesn't imply anything about upstream's authors.
+  neutrally: nothing here implies anything about upstream's authors.
 
 ## Upstream
 

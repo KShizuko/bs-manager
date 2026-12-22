@@ -59,13 +59,10 @@ pnpm --dir release/app add <package>
 
 See [Building on Linux](#building-on-linux) for the required system packages.
 
-The Windows downloader executable is committed as a release build, like the
-other executables in `assets/scripts`. Rebuild it with `pnpm run build-rust-scripts`
-after changing its Rust sources and include the updated executable in the commit.
-Rust 1.93.1, a C toolchain and CMake are needed for that command. Windows builds
-require the MSVC build tools.
+No executables are committed. Building the downloader needs Rust 1.93.1, a C toolchain and CMake, on
+Windows also the MSVC build tools.
 
-On Linux, run `pnpm run build-rust-scripts` before the first start or build and after
+Run `pnpm run build-rust-scripts` before the first start or build and after
 changing the downloader. This fork's CI (`ci.yml`) builds it for arm64, the Steam Frame.
 See the [downloader build instructions](externals/bs-downloader/README.md#build)
 for the musl target and compiler requirements.
