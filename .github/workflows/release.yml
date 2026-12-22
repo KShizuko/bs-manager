@@ -1,0 +1,238 @@
+# Release one commit: build it as CI does, attest where it came from, and publish it only after the
+# maintainer approves (docs/releasing.md). What a run does depends on the branch that was pushed:
+#
+# - master: a release. The version is the first heading of CHANGELOG.md (`## [1.6.0.1](…) (…)`:
+#   upstream's version plus this fork's revision). If the heading is still `## Not released yet`, or
+#   that version is already tagged, the run stops without building.
+# - hardening: a dry run. Everything a release does except publishing; problems that would stop a
+#   release show as warnings.
+#
+# Jobs and their permissions:
+# - plan: only `actions: read`, to read the release environment's protection.
+# - build: none. It is ci.yml itself, so what is released is built and tested exactly as in CI.
+#   Electron packages aren't byte-reproducible: the attestation says which commit and workflow a
+#   file came from, not that a second build would give the same bytes.
+# - attest: only the OIDC token and attestation write that build provenance needs (Sigstore). It
+#   runs before approval, so a rejected run is attested too: a release is the attested file that is
+#   also an asset of the published release.
+# - publish: the only job that can write to the repository (create the tag and release). It runs no
+#   repository code, in the protected `release` environment, which waits for approval. A job that
+#   names a missing environment would create it unprotected, so plan and publish both refuse to go
+#   on unless it has a required reviewer and a branch limit.
+name: release
+
+on:
+  push:
+    branches: [master, hardening]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Never cancel a release halfway (it may be waiting for approval); dry runs are superseded.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      actions: read         # read the release environment's protection rules
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - name: Check out the pushed commit
+        run: |
+          git init -q repo
+          git -C repo remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git -C repo fetch -q --depth 1 origin "$GITHUB_SHA"
+          git -C repo checkout -q FETCH_HEAD
+
+      - name: Decide what this run does
+        id: plan
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          case $GITHUB_REF in
+            refs/heads/master) mode=release ;;
+            refs/heads/hardening) mode=dry-run ;;
+            *) fail "unexpected ref $GITHUB_REF" ;;
+          esac
+          # A release stops on a problem; a dry run reports it and goes on.
+          problem() { if [ "$mode" = dry-run ]; then echo "::warning::$1"; else fail "$1"; fi; }
+
+          heading=$(grep -m1 '^## ' CHANGELOG.md) || fail "CHANGELOG.md has no ## heading"
+          version=
+          if [[ $heading != "## Not released yet"* ]]; then
+            # Upstream's three-part version plus this fork's revision, which starts at 1.
+            [[ $heading =~ ^##\ \[([0-9]+\.[0-9]+\.[0-9]+\.[1-9][0-9]*)\] ]] ||
+              fail "the first CHANGELOG heading is neither 'Not released yet' nor a version like [1.6.0.1]: $heading"
+            version=${BASH_REMATCH[1]}
+          fi
+
+          # A network error must stop the run, not pass as "no tags".
+          tags=$(git ls-remote --tags --refs origin 'refs/tags/v*') || fail "can't list tags"
+          tagged=false
+          if [ -n "$version" ] && awk -v r="refs/tags/v$version" '$2 == r { f = 1 } END { exit !f }' <<<"$tags"; then
+            tagged=true
+          fi
+          newest=$(sed -n 's|.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' <<<"$tags" | sort -V | tail -n 1)
+
+          build=true publish=false tag=v$version
+          if [ "$mode" = release ]; then
+            if [ -z "$version" ]; then build=false; note="CHANGELOG says not released yet: nothing to release"
+            elif $tagged; then build=false; note="$tag is already released: nothing to do"
+            else publish=true; note="releasing $tag after approval"
+            fi
+          elif [ -z "$version" ]; then tag=dryrun-${GITHUB_SHA::12}; note="dry run (CHANGELOG says not released yet)"
+          elif $tagged; then note="dry run; $tag is already released, so master would skip it"
+          else note="dry run; master would release $tag"
+          fi
+
+          if [ -n "$version" ] && ! $tagged; then
+            # Electron needs a three-part version, so the app carries the revision as semver build
+            # metadata: 1.6.0.1 is 1.6.0+1 there.
+            app_version=${version%.*}+${version##*.}
+            for f in package.json release/app/package.json; do
+              [ "$(jq -r .version "$f")" = "$app_version" ] || problem "the version in $f is not $app_version"
+            done
+            # The install command takes releases/latest, so an older version must never become it.
+            if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+              problem "$tag is not newer than the newest release, v$newest"
+            fi
+            # Approval is the release's last check: refuse to rely on an environment without it.
+            env_json=
+            for i in 1 2 3; do
+              env_json=$(gh api "repos/$GITHUB_REPOSITORY/environments/release") && break
+              env_json=; sleep 5
+            done
+            if [ -z "$env_json" ]; then
+              problem "can't read the release environment: missing (docs/releasing.md, one-time settings) or API error"
+            elif ! jq -e '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length > 0' <<<"$env_json" >/dev/null; then
+              problem "the release environment has no required reviewer"
+            elif ! jq -e '.deployment_branch_policy != null' <<<"$env_json" >/dev/null; then
+              problem "the release environment doesn't limit which branches can deploy"
+            elif jq -e '.protection_rules[]? | select(.type == "required_reviewers") | .prevent_self_review == true' <<<"$env_json" >/dev/null; then
+              # The maintainer pushes and approves, so the run would wait for an approval that never comes.
+              problem "the release environment has Prevent self-review on"
+            fi
+          fi
+
+          echo "## $note" >> "$GITHUB_STEP_SUMMARY"
+          { echo "tag=$tag"; echo "build=$build"; echo "publish=$publish"; } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    # A local path always means the same commit, and the job inherits `permissions: {}`.
+    uses: ./.github/workflows/ci.yml
+
+  attest:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      id-token: write       # OIDC token for the Sigstore signing certificate
+      attestations: write   # store the attestation with the repository
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bsmanager-arm64-appimage
+          path: release
+
+      - name: Put the release files together
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          # Files are only read from the commit: none of its code runs next to the OIDC token.
+          git init -q repo
+          git -C repo fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git -C repo show FETCH_HEAD:scripts/install-steam-frame.sh > release/install.sh
+          bash -n release/install.sh
+          # The release notes are the CHANGELOG's first section.
+          git -C repo show FETCH_HEAD:CHANGELOG.md | awk '/^## / { n++; next } n == 1' > release/notes.md
+          cd release
+          built=(*.AppImage)
+          [ ${#built[@]} -eq 1 ] && [ -f "${built[0]}" ] ||
+            { echo "::error::expected exactly one AppImage: ${built[*]}"; exit 1; }
+          # electron-builder leaves the revision (+1) out of the file name, so two releases would
+          # have files of the same name. install.sh looks for the -arm64.AppImage ending.
+          mv "${built[0]}" "BSManager-${TAG#v}-arm64.AppImage"
+          sha256sum *.AppImage install.sh > SHA256SUMS
+          { echo "## Release files ($TAG)"; echo '```'; sha256sum *.AppImage install.sh SHA256SUMS; echo '```'
+            echo "## Release notes"; cat notes.md; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release/*.AppImage
+            release/SHA256SUMS
+            release/install.sh
+
+      # Kept as long as an approval can wait (30 days), so a late approval can still publish.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: [plan, attest]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    environment: release    # protected: waits for the maintainer's approval
+    permissions:
+      contents: write       # create the tag and the release, upload the files
+      actions: read         # read the release environment's protection rules
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        working-directory: release
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          # Checked again here: the environment could have been changed or deleted since plan,
+          # and a job naming a missing environment runs without waiting.
+          env_json=
+          for i in 1 2 3; do
+            env_json=$(gh api "repos/$GITHUB_REPOSITORY/environments/release") && break
+            env_json=; sleep 5
+          done
+          [ -n "$env_json" ] || fail "can't read the release environment"
+          jq -e '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length > 0' <<<"$env_json" >/dev/null ||
+            fail "the release environment has no required reviewer"
+          jq -e '.deployment_branch_policy != null' <<<"$env_json" >/dev/null ||
+            fail "the release environment doesn't limit which branches can deploy"
+
+          # The approval can come much later: never reuse a tag published meanwhile, and never
+          # make an older version releases/latest.
+          tags=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" 'refs/tags/v*') ||
+            fail "can't list tags"
+          ! awk -v r="refs/tags/$TAG" '$2 == r { f = 1 } END { exit !f }' <<<"$tags" ||
+            fail "$TAG was published meanwhile"
+          newest=$(sed -n 's|.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' <<<"$tags" | sort -V | tail -n 1)
+          if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$TAG" | sort -V | tail -n 1)" != "$TAG" ]; then
+            fail "$TAG is not newer than $newest"
+          fi
+
+          # The tag is created on the commit that was built, not on whatever master is now. The files
+          # are the attested ones (attest's subject-path).
+          gh release create "$TAG" *.AppImage SHA256SUMS install.sh \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "BSManager $TAG (Steam Frame)" --notes-file notes.md --latest

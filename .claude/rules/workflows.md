@@ -18,8 +18,9 @@ paths:
   `packageManager`. No pnpm from mise or `pnpm/action-setup` on PATH. Both package.json files must
   carry the same pin.
 - Pass values between jobs through `env:`, never by splicing `${{ }}` into a script.
-- No secrets. Don't add a workflow or job that publishes, pushes or holds a write token without
-  the maintainer's explicit decision.
+- No secrets. release.yml is the only workflow with write permissions (attestations, and the release
+  itself after approval). Don't add another workflow or job that publishes, pushes or holds a write
+  token without the maintainer's explicit decision.
 - Actions stays disabled on the repository until every branch and tag on GitHub carries only
   reviewed workflows. GitHub runs the workflows of the ref an event fires on, so pushing any ref
   that still contains the inherited ones (an old tag, upstream's branches) would run them.

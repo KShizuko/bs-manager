@@ -7,17 +7,22 @@
 # - The bundled bs-arm64 release is pinned by SHA-256, and its attestation is checked.
 # - No caches: a poisoned cache would outlive the run that wrote it.
 # - The only action used is GitHub's upload-artifact, pinned by commit.
+#
+# release.yml calls this workflow for its build, so a release can't be built differently.
 name: ci
 
 on:
   push:
     branches: ['**']
   workflow_dispatch:
+  workflow_call:
 
 permissions: {}
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow is the calling workflow's name: without it, the ci run and the release run of the
+  # same push would cancel each other.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:

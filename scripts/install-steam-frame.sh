@@ -1,7 +1,7 @@
 #!/bin/bash
 # Install (or update) BSManager for the Steam Frame / ARM64 SteamOS.
 #
-#   curl -fsSL https://github.com/DaVarga/bs-manager/releases/latest/download/install.sh | bash
+#   curl -fsSL https://github.com/KShizuko/bs-manager/releases/latest/download/install.sh | bash
 #   curl -fsSL .../install.sh | bash -s -- --uninstall
 #
 # Puts the ARM64 AppImage at ~/Applications/BSManager.AppImage (a stable name, so
@@ -14,10 +14,10 @@
 #                     ~/.local/share/BSManager and ~/.config/bs-manager stays)
 #   --appimage FILE   install a local AppImage instead of downloading the latest release
 #
-# Environment: BSM_REPO (default DaVarga/bs-manager).
+# Environment: BSM_REPO (default KShizuko/bs-manager).
 set -euo pipefail
 
-REPO=${BSM_REPO:-DaVarga/bs-manager}
+REPO=${BSM_REPO:-KShizuko/bs-manager}
 APP_DIR=$HOME/Applications
 APPIMAGE=$APP_DIR/BSManager.AppImage
 DESKTOP_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/applications
@@ -33,7 +33,7 @@ uninstall() {
     log "BSManager removed (your data in ~/.local/share/BSManager is kept)"
 }
 
-# Newest release asset *-arm64.AppImage, and SHA256SUMS if the release has one
+# Newest release asset *-arm64.AppImage, and the release's SHA256SUMS
 latest_release_urls() {
     curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | python3 -c '
 import json, sys
@@ -42,7 +42,9 @@ app = [a for a in assets if a["name"].endswith("-arm64.AppImage")]
 sums = [a for a in assets if a["name"] == "SHA256SUMS"]
 if not app:
     sys.exit("no ARM64 AppImage in the latest release")
-print(app[0]["name"], app[0]["browser_download_url"], sums[0]["browser_download_url"] if sums else "")
+if not sums:
+    sys.exit("no SHA256SUMS in the latest release")
+print(app[0]["name"], app[0]["browser_download_url"], sums[0]["browser_download_url"])
 '
 }
 
@@ -51,11 +53,9 @@ download() { # -> path of the verified AppImage in $TMP
     read -r name url sums_url < <(latest_release_urls) || die "could not read the latest release of $REPO"
     log "downloading $name"
     curl -fL --progress-bar -o "$TMP/$name" "$url"
-    if [ -n "$sums_url" ]; then
-        curl -fsSL -o "$TMP/SHA256SUMS" "$sums_url"
-        (cd "$TMP" && grep " \*\?$name\$" SHA256SUMS | sha256sum -c --quiet -) || die "checksum mismatch for $name"
-        log "checksum OK"
-    fi
+    curl -fsSL -o "$TMP/SHA256SUMS" "$sums_url" || die "could not download SHA256SUMS"
+    (cd "$TMP" && grep " \*\?$name\$" SHA256SUMS | sha256sum -c --quiet -) || die "checksum mismatch for $name"
+    log "checksum OK"
     DOWNLOADED=$TMP/$name
 }
 

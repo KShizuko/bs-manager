@@ -1,18 +1,20 @@
 # How to install BSManager on the Steam Frame
 
 > [!NOTE]
-> This fork has no release yet. Until then, the command below installs
-> [DaVarga's build](https://github.com/DaVarga/bs-manager), which differs from what
-> [Not included](#not-included) describes.
+> The command below installs the newest version on this fork's
+> [releases page](https://github.com/KShizuko/bs-manager/releases). As long as that page is empty, it
+> stops with a 404 error and installs nothing.
 
 This fork runs on the Steam Frame (ARM64 SteamOS). Installing it takes one command:
 
 ```sh
-curl -fsSL https://github.com/DaVarga/bs-manager/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/KShizuko/bs-manager/releases/latest/download/install.sh | bash
 ```
 
 It installs BSManager to `~/Applications/BSManager.AppImage` and adds it to the app menu (a `.desktop`
-entry with icon).
+entry with icon). It stops if the download doesn't match the release's checksums. If
+[DaVarga's build](https://github.com/DaVarga/bs-manager) is installed there, it is replaced; your
+versions, settings and Steam login stay.
 
 There are two ways to run the command. On the Frame itself you type with the on-screen keyboard.
 From a PC over SSH you can use a real keyboard, or just paste.
@@ -63,10 +65,30 @@ Answer `yes` to the fingerprint question the first time and enter the password. 
 install command:
 
 ```sh
-curl -fsSL https://github.com/DaVarga/bs-manager/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/KShizuko/bs-manager/releases/latest/download/install.sh | bash
 ```
 
 When it prints `done`, BSManager is in the Frame's **Launch program** list (see Option A, step 4).
+
+## Optional: check where the release came from
+
+The checksums show that the download matches the release. GitHub's build attestation also shows that the files
+were built by this repository's release workflow from its `master` branch. Checking it needs the
+[GitHub CLI](https://cli.github.com) (`gh`, signed in), which SteamOS doesn't include, so do it on your
+PC. Download the files from the releases page, or with the first command, then check both:
+
+```sh
+gh release download -R KShizuko/bs-manager -p install.sh -p "*-arm64.AppImage"
+gh attestation verify install.sh -R KShizuko/bs-manager --signer-workflow KShizuko/bs-manager/.github/workflows/release.yml --source-ref refs/heads/master --deny-self-hosted-runners
+gh attestation verify BSManager-<version>-arm64.AppImage -R KShizuko/bs-manager --signer-workflow KShizuko/bs-manager/.github/workflows/release.yml --source-ref refs/heads/master --deny-self-hosted-runners
+```
+
+If both succeed, copy exactly these files to the Frame and install them instead of using the command above:
+
+```sh
+scp install.sh BSManager-<version>-arm64.AppImage steamos@frame:
+ssh steamos@frame "bash install.sh --appimage BSManager-<version>-arm64.AppImage"
+```
 
 ## First start
 
@@ -141,6 +163,6 @@ Everything else works as in BSManager, including desktop and Steam shortcuts.
   game version newer than that list, Steam's own copy included, isn't shown until BSManager is updated.
 - **Remove:**
   ```sh
-  curl -fsSL https://github.com/DaVarga/bs-manager/releases/latest/download/install.sh | bash -s -- --uninstall
+  curl -fsSL https://github.com/KShizuko/bs-manager/releases/latest/download/install.sh | bash -s -- --uninstall
   ```
   Your versions, maps and settings in `~/.local/share/BSManager` stay.

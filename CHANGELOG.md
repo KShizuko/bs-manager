@@ -8,6 +8,7 @@
 - The Beat Saber version list and the supporters list come with BSManager instead of being downloaded.
 - The interface uses the system's sans-serif font instead of a web font.
 - The ARM64 tab installs the bs-arm64 release that comes with BSManager, checked against a fixed checksum, instead of downloading the newest one. It supports Beat Saber 1.44.1, and mods with BSIPA 4.3.8.
+- The install command installs this fork's releases, and stops if a release has no checksums or the download doesn't match them.
 
 ## [1.5.2](https://github.com/Zagrios/bs-manager/releases/v1.5.2) (Feb 3, 2025)
 

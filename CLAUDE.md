@@ -3,9 +3,9 @@
 BSManager (Electron + React, TypeScript), forked for the Steam Frame (ARM64 Linux). It downloads
 Beat Saber versions from Steam with the user's Steam login, so it handles credentials, and it
 installs mods and the native ARM64 build (bs-arm64). The app behaves as upstream's; what this fork
-adds is a controlled supply chain. The goal is releases built from source in CI with
-build-provenance attestations. So far there is a build-only CI (`.github/workflows/ci.yml`); the
-release workflow is still to come. It is a permanent fork and is never upstreamed.
+adds is a controlled supply chain: releases are built from source in CI with build-provenance
+attestations (`.github/workflows/release.yml`, which builds through `ci.yml`; steps in
+`docs/releasing.md`). It is a permanent fork and is never upstreamed.
 
 ## Layout
 
@@ -43,8 +43,10 @@ release workflow is still to come. It is a permanent fork and is never upstreame
   versions that aren't in it aren't shown. No executables are committed; CI builds bs-downloader.
 - Content the user chooses (game versions, mods) comes from its usual services, as in upstream.
 - CI: workflows keep `permissions: {}`. Actions are pinned by full commit SHA. A job that needs a
-  permission declares only that one, with the reason in a comment. Node and Rust are the exact,
-  checked versions in `.github/toolchains.env`, never the runner image's.
+  permission declares only that one, with the reason in a comment. Only release.yml has
+  any: its publish job can write to the repository, runs none of its code, and waits for the
+  maintainer's approval in the `release` environment. Node and Rust are the exact, checked versions in
+  `.github/toolchains.env`, never the runner image's.
 
 ## Commands
 
