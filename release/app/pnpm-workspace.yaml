@@ -1,2 +1,8 @@
 packages:
   - "."
+
+# This is its own workspace root, so the root's allowBuilds doesn't apply here. No dependency has an
+# install script (the native ones ship prebuilt), so there is no allowBuilds. Fail the install if an
+# update adds one: by default pnpm only warns, and electron-builder, which runs this install, shows
+# its output only when it fails.
+strictDepBuilds: true

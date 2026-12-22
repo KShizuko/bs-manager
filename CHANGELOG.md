@@ -6,7 +6,8 @@
 - Maps, playlists, models, OneClick links and in-app updates are switched off. Sharing the `CustomLevels` folder between versions still works.
 - On Linux, BSManager is no longer registered for `bsmanager://` links. Desktop and Steam shortcuts work as before.
 - The Beat Saber version list and the supporters list come with BSManager instead of being downloaded.
-- The interface uses Arial or the system's sans-serif font instead of a web font.
+- The interface uses the system's sans-serif font instead of a web font.
+- The ARM64 tab installs the bs-arm64 release that comes with BSManager, checked against a fixed checksum, instead of downloading the newest one. It supports Beat Saber 1.44.1, and mods with BSIPA 4.3.8.
 
 ## [1.5.2](https://github.com/Zagrios/bs-manager/releases/v1.5.2) (Feb 3, 2025)
 

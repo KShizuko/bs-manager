@@ -33,3 +33,4 @@ pnpm-debug.log.*
 externals/**/target/**
 assets/scripts/bs-downloader
 assets/scripts/*.exe
+assets/bs-arm64

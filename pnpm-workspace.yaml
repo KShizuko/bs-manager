@@ -1,10 +1,27 @@
 packages:
   - "."
 
+# An install script runs with the full rights of the CI job that builds the app, so none runs
+# unless the arm64 Linux build needs it. Today none does.
+#
+# Fail the install when a package with an install script isn't listed below. By default pnpm only
+# prints a warning, so an update could add a script unnoticed.
+strictDepBuilds: true
+
 allowBuilds:
-  "@heroui/shared-utils": true
-  "@parcel/watcher": true
-  electron-winstaller: true
-  esbuild: true
-  fsevents: true
-  unrs-resolver: true
+  # Copies the React 18 or 19 variant over dist. The published dist is already the React 18 one,
+  # which this app uses. Review this when moving to React 19.
+  "@heroui/shared-utils": false
+  # Only compiles from source on request (npm_config_build_from_source). The prebuilt binary is a
+  # locked optional dependency, and only sass's watch mode loads it.
+  "@parcel/watcher": false
+  # Picks a 7-Zip .exe for Squirrel.Windows installers, which this fork doesn't build.
+  electron-winstaller: false
+  # Replaces the JS launcher with the binary to start faster. If the locked platform package is
+  # missing, it downloads one outside the lockfile; failing is better.
+  esbuild: false
+  # macOS only: never installed on Linux. Listed so that an install on macOS passes the check above.
+  fsevents: false
+  # Only checks that the locked platform package is there, and otherwise downloads one outside the
+  # lockfile; failing is better.
+  unrs-resolver: false

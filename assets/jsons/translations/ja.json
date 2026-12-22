@@ -78,7 +78,7 @@
                 },
                 "mods-unavailable": {
                     "NO_BSIPA": "Without mods only: BeatMods has no BSIPA for this version.",
-                    "BSIPA_NOT_SUPPORTED": "Without mods only: BSIPA {bsipa} isn't supported by this release yet."
+                    "BSIPA_NOT_SUPPORTED": "Without mods only: this release supports BSIPA {supported}, not {bsipa}. To use mods, uninstall BSIPA in the Mods tab, then install BSIPA {supported} there."
                 },
                 "notifications": {
                     "install-success": "Native ARM64 build installed",
@@ -86,7 +86,7 @@
                 },
                 "errors": {
                     "BS_ARM64_NO_MATCHING_RELEASE": "No bs-arm64 release for this Proton version yet",
-                    "BS_ARM64_CHECKSUM_MISMATCH": "Download corrupted (checksum mismatch)",
+                    "BS_ARM64_CHECKSUM_MISMATCH": "BSManager's bs-arm64 files are damaged. Install BSManager again.",
                     "BS_ARM64_INSTALLER_FAILED": "Native ARM64 install failed"
                 }
             },

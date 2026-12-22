@@ -1,0 +1,15 @@
+{
+    "tag": "v0.5.2.2",
+    "manifestSha256": "abb23f028cca05cc1d7aa1a289e4086b8bbe1fc32c9ef57eb2ea9ca7004f93f6",
+    "artifacts": {
+        "bs-arm64-v0.5.2.2-proton-11.0-2c.tar.gz": "b7e97e330a50f8c75159e0ac7df0e73d507fd0968a26b3020a97ffd7b604df67",
+        "bs-arm64-v0.5.2.2-proton-11.0-3.tar.gz": "09834c3e447102a9676bc937a15dce67269510282580395e2909f61d05c0d290"
+    },
+    "protonVersions": {
+        "proton-11.0-2c": "bs-arm64-v0.5.2.2-proton-11.0-2c.tar.gz",
+        "proton-11.0-2e": "bs-arm64-v0.5.2.2-proton-11.0-2c.tar.gz",
+        "proton-11.0-3": "bs-arm64-v0.5.2.2-proton-11.0-3.tar.gz"
+    },
+    "bsVersions": ["1.44.1"],
+    "bsipaVersions": ["4.3.8"]
+}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Observable } from "rxjs";
 import { BSVersion } from "shared/bs-version.interface";
-import { BS_ARM64_REPOSITORY, BsArm64Progress, BsArm64Status } from "shared/models/bs-arm64/bs-arm64.model";
+import { BS_ARM64_RELEASE, BS_ARM64_REPOSITORY, BsArm64Progress, BsArm64Status } from "shared/models/bs-arm64/bs-arm64.model";
 import { BsmButton } from "renderer/components/shared/bsm-button.component";
 import { BsmCheckbox } from "renderer/components/shared/bsm-checkbox.component";
 import { BsmLink } from "renderer/components/shared/bsm-link.component";
@@ -92,12 +92,26 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
                 </div>
 
                 {status?.unsupported ? (
-                    <p className="text-sm font-bold text-red-500">
-                        {t(`pages.version-viewer.arm64.unsupported.${status.unsupported}`, {
-                            versions: status.supportedVersions?.join(", ") ?? "?",
-                            proton: status.protonVersion ?? "?",
-                        })}
-                    </p>
+                    <>
+                        <p className="text-sm font-bold text-red-500">
+                            {t(`pages.version-viewer.arm64.unsupported.${status.unsupported}`, {
+                                versions: status.supportedVersions?.join(", ") ?? "?",
+                                proton: status.protonVersion ?? "?",
+                            })}
+                        </p>
+                        {/* Patched by a release that supports more versions: after a Proton update it can't
+                            be reinstalled, so this is the way back to the x64 game */}
+                        {status.installed && (
+                            <BsmButton
+                                className="px-4 py-1 rounded-md w-fit"
+                                typeColor="error"
+                                withBar={false}
+                                disabled={busy}
+                                text="pages.version-viewer.arm64.uninstall"
+                                onClick={() => run("uninstall")}
+                            />
+                        )}
+                    </>
                 ) : (
                     <>
                         <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
@@ -121,7 +135,10 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
                         </div>
                         {!modsAvailable && (
                             <p className="text-sm text-yellow-500">
-                                {t(`pages.version-viewer.arm64.mods-unavailable.${status.modsUnavailable}`, { bsipa: status.bsipaVersion ?? "?" })}
+                                {t(`pages.version-viewer.arm64.mods-unavailable.${status.modsUnavailable}`, {
+                                    bsipa: status.bsipaVersion ?? "?",
+                                    supported: BS_ARM64_RELEASE.bsipaVersions.join(", "),
+                                })}
                             </p>
                         )}
 

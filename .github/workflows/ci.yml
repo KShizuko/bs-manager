@@ -4,6 +4,7 @@
 # - The pushed commit is checked out with plain git, so no token is stored in the checkout.
 # - Node and Rust are exact, checked versions (.github/toolchains.env), not the runner image's.
 # - pnpm runs only through Corepack, which checks the `+sha512` pin in package.json.
+# - The bundled bs-arm64 release is pinned by SHA-256, and its attestation is checked.
 # - No caches: a poisoned cache would outlive the run that wrote it.
 # - The only action used is GitHub's upload-artifact, pinned by commit.
 name: ci
@@ -39,6 +40,13 @@ jobs:
           git -C repo remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git -C repo fetch -q --depth 1 origin "$GITHUB_SHA"
           git -C repo checkout -q FETCH_HEAD
+
+      # Before anything of the npm or cargo dependencies runs, so none of it is near this step's token.
+      - name: Fetch the pinned bs-arm64 release
+        env:
+          # For gh's read-only lookups of public data. `permissions: {}` leaves it without any rights.
+          GH_TOKEN: ${{ github.token }}
+        run: bash repo/.github/scripts/fetch-bs-arm64.sh
 
       - name: Install the pinned Node.js
         run: |
@@ -146,6 +154,9 @@ jobs:
           pnpm exec electron-builder --config electron-builder.config.js --publish never \
             --linux AppImage --arm64 -c.toolsets.appimage=1.0.3 \
             -c.electronDist=node_modules/electron/dist
+          # The app refuses files that do not match these pins; a build without them must not pass.
+          jq -er '.artifacts | to_entries[] | "\(.value)  \(.key)"' src/shared/models/bs-arm64/bs-arm64-release.json |
+            (cd release/build/linux-arm64-unpacked/resources/assets/bs-arm64 && sha256sum --strict -c -)
           # Only regular files are uploaded (a symlink could point at runner files).
           bad=$(find release/build -maxdepth 1 -name '*.AppImage' ! -type f)
           [ -z "$bad" ] || { echo "::error::not regular files: $bad"; exit 1; }

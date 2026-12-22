@@ -32,9 +32,10 @@ release workflow is still to come. It is a permanent fork and is never upstreame
 ## External code (don't weaken)
 
 - npm packages: only through the two lockfiles (registry tarballs with sha512 integrity), installed
-  with `--frozen-lockfile`. Install scripts run only for packages listed in the root
-  `pnpm-workspace.yaml` (`allowBuilds`), each with a stated reason, and for the two projects' own
-  `preinstall`/`postinstall` scripts (package.json, release/app/package.json). Rust crates: only
+  with `--frozen-lockfile`. No dependency's install script runs; the root `pnpm-workspace.yaml`
+  (`allowBuilds`) says for each why it isn't needed, and one that isn't listed there fails the
+  install (`strictDepBuilds`). Allow one only with a stated reason. Only the two projects' own
+  `preinstall`/`postinstall` scripts run (package.json, release/app/package.json). Rust crates: only
   through `Cargo.lock` (`--locked`).
 - The app's own components and tools are bundled or pinned by SHA-256 in this repository, never
   taken from a remote "latest". That covers bs-arm64, bs-downloader, the version list and the
@@ -50,7 +51,7 @@ release workflow is still to come. It is a permanent fork and is never upstreame
 - CI (`ci.yml`, on every branch push) is the test; don't rely on a local Node or Rust toolchain.
   Actions stays off until every branch and tag carries only reviewed workflows
   (`.claude/rules/workflows.md`). Until a CI run has passed, say so instead of claiming a pass.
-- CI runs, in order: `pnpm install --frozen-lockfile`;
+- CI runs, in order: `.github/scripts/fetch-bs-arm64.sh`; `pnpm install --frozen-lockfile`;
   `cargo test --locked --manifest-path externals/bs-downloader/Cargo.toml`;
   `pnpm run build-rust-scripts`; `pnpm run lint`; `pnpm run build`; `pnpm run test:unit`; and
   electron-builder for the arm64 AppImage.
@@ -58,6 +59,13 @@ release workflow is still to come. It is a permanent fork and is never upstreame
   lines in `.github/cargo-update.txt`. A push that changes it runs `cargo-update.yml`, which uploads
   the re-resolved Cargo.lock and a list of the changed packages. Check every changed crate against
   its source before committing the lockfile, and empty the request list in that same commit.
+- bs-arm64 updates: CI warns when KShizuko/bs-arm64 has a newer release than the one bundled. Moving
+  to it is a reviewed ticket: download the release, check it (`gh attestation verify` with the flags
+  in `.github/scripts/fetch-bs-arm64.sh`), then set the tag, every SHA-256 and the version lists in
+  `src/shared/models/bs-arm64/bs-arm64-release.json`. CI compares them with the release's manifest.
+  The new `bs-arm64.sh` also launches instances that releases since v0.5.0 patched: if the installer's
+  `launch.py` or `prefix.py` changed, check that this still works, or make `isReady` in
+  `bs-arm64.service.ts` ask for a reinstall.
 
 ## Conventions
 

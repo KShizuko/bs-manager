@@ -65,7 +65,7 @@ export function protonRuntime(config: ProtonConfig): GameRuntime {
 }
 
 /**
- * A native ARM64 instance (bs-arm64): the installed release's bs-arm64.sh starts the game and sets
+ * A native ARM64 instance (bs-arm64): the bundled release's bs-arm64.sh starts the game and sets
  * everything it needs itself (Proton and Steam variables, foveated rendering, Steam's reaper).
  * BSManager only passes on what the user picked. It runs in the foreground, so the game is tracked
  * as usual.

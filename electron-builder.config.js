@@ -44,7 +44,10 @@ const config = {
         category: "Utility;Game;",
         extraResources: [
             "./build/icons/png",
-            "./assets/scripts/bs-downloader"
+            "./assets/scripts/bs-downloader",
+            // The pinned bs-arm64 release (.github/scripts/fetch-bs-arm64.sh). electron-builder skips a
+            // pattern that matches nothing, so CI checks the packaged files.
+            "./assets/bs-arm64/*.tar.gz"
         ],
     },
     deb: {
