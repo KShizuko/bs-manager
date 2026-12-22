@@ -84,29 +84,17 @@ export function bsArm64ModsUnavailable(release: BsArm64Release, bsipaVersion: st
 }
 
 /**
- * Whether BSIPA in this instance is (partly) its x64 build again, which the ARM64 game can't load.
- * Installing or updating BSIPA does that, and the installer's `status` doesn't look for it. The
- * rules are the installer's own: its winhttp.dll, and the MonoMod.Core builds it replaces.
+ * Whether BSIPA's x64 winhttp.dll is back in this instance, which the ARM64 game can't load.
+ * Installing or updating BSIPA does that, and the installer's `status` doesn't look for it. It's the
+ * only BSIPA file the installer replaces, so only this may ask for a reinstall: one that can't fix what
+ * it was asked for would be asked for again at every launch.
  */
 export async function hasX64ModLoader(versionPath: string, releaseDir: string): Promise<boolean> {
-    const readInstalled = (file: string) => fs.readFile(path.join(versionPath, file)).catch((): undefined => undefined);
-
-    const doorstop = await readInstalled("winhttp.dll");
+    const doorstop = await fs.readFile(path.join(versionPath, "winhttp.dll")).catch((): undefined => undefined);
     if (!doorstop) {
         return false; // no BSIPA
     }
-    if (!doorstop.equals(await fs.readFile(path.join(releaseDir, "winhttp.dll")))) {
-        return true;
-    }
-
-    const monoMod = await readInstalled(path.join("Libs", "MonoMod.Core.dll"));
-    const pins = await fs.readFile(path.join(releaseDir, "versions.env"), "utf8");
-    const replaced = /^MONOMOD_CORE_MATCH="(.+)"$/m.exec(pins)?.[1];
-    if (!replaced) {
-        // A release that changed this rule needs a matching change here, not a check that always passes
-        throw new Error("The bs-arm64 release doesn't say which MonoMod.Core builds it replaces");
-    }
-    return !!monoMod && new RegExp(replaced).test(monoMod.toString("latin1"));
+    return !doorstop.equals(await fs.readFile(path.join(releaseDir, "winhttp.dll")));
 }
 
 // No shell: the paths (version folder, prefix, release) are plain arguments

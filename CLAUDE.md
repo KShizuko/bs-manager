@@ -98,7 +98,8 @@ rate limiting or a lockout:
   to it is a reviewed ticket: download the release, check it (`gh attestation verify` with the flags
   in `.github/scripts/fetch-bs-arm64.sh`), then set the tag, every SHA-256 and the version lists in
   `bs-arm64-release.json`. CI compares them with the release's manifest. Check that
-  `hasX64ModLoader` still follows the installer's BSIPA rules (`_install_bsipa_fixes`).
+  `hasX64ModLoader` still looks at exactly the BSIPA files the installer replaces
+  (`_install_bsipa_fix`): the tests can't notice when it doesn't.
 
 ## Conventions
 

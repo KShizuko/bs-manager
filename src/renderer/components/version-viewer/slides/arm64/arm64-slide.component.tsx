@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Observable } from "rxjs";
 import { BSVersion } from "shared/bs-version.interface";
-import { BS_ARM64_REPOSITORY, BsArm64Progress, BsArm64Status } from "shared/models/bs-arm64/bs-arm64.model";
+import { BS_ARM64_RELEASE, BS_ARM64_REPOSITORY, BsArm64Progress, BsArm64Status } from "shared/models/bs-arm64/bs-arm64.model";
 import { BsmButton } from "renderer/components/shared/bsm-button.component";
 import { BsmCheckbox } from "renderer/components/shared/bsm-checkbox.component";
 import { BsmLink } from "renderer/components/shared/bsm-link.component";
@@ -147,7 +147,10 @@ export function Arm64Slide({ version, status, onStatusChange }: Props) {
                         </div>
                         {!modsAvailable && (
                             <p className="text-sm text-yellow-500">
-                                {t(`pages.version-viewer.arm64.mods-unavailable.${status.modsUnavailable}`, { bsipa: status.bsipaVersion ?? "?" })}
+                                {t(`pages.version-viewer.arm64.mods-unavailable.${status.modsUnavailable}`, {
+                                    bsipa: status.bsipaVersion ?? "?",
+                                    supported: BS_ARM64_RELEASE.bsipaVersions.join(", "),
+                                })}
                             </p>
                         )}
 

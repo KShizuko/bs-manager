@@ -78,7 +78,7 @@
                 },
                 "mods-unavailable": {
                     "NO_BSIPA": "Nur ohne Mods: BeatMods hat kein BSIPA für diese Version.",
-                    "BSIPA_NOT_SUPPORTED": "Nur ohne Mods: BSIPA {bsipa} wird von diesem Release noch nicht unterstützt."
+                    "BSIPA_NOT_SUPPORTED": "Nur ohne Mods: Dieses Release unterstützt BSIPA {supported}, nicht {bsipa}. Installiere für Mods zuerst BSIPA {supported} im Mods-Tab."
                 },
                 "notifications": {
                     "install-success": "Nativer ARM64-Build installiert",

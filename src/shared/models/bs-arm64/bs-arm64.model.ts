@@ -50,7 +50,7 @@ export interface BsArm64Status {
     // Installed BSIPA, else the one BeatMods offers for this version
     bsipaVersion?: string;
     installed: boolean;
-    // Installed with mod support (ARM64 BSIPA fixes)
+    // Installed with mod support (the ARM64 BSIPA fix)
     mods: boolean;
     // Build of the selected Proton, e.g. "proton-11.0-2c-arm64"
     protonVersion?: string;

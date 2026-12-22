@@ -97,8 +97,9 @@ servers (about 500 MB, once) and checks them against fixed checksums.
    ![Version menu with Clone](images/steam-frame/bsm-clone.webp)
 
 2. Open the **ARM64** tab next to Mods and click **Install**. Keep **Mod support (BSIPA)** checked to
-   use mods. It's only available with a BSIPA version the release was tested with; BeatMods has no
-   mods for some game versions, so those install without mods.
+   use mods. It's only available with a BSIPA version the release was tested with, for now **4.3.8**; if
+   you have an older one, update it in the Mods tab first. BeatMods has no mods for some game versions,
+   so those install without mods.
 
    ![ARM64 tab before installing](images/steam-frame/bsm-arm64-tab.webp)
 

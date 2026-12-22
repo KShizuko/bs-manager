@@ -33,8 +33,6 @@ jest.mock("shared/models/bs-arm64/bs-arm64-release.json", () => ({
     bsipaVersions: ["4.3.7"],
 }));
 
-const MONOMOD_CORE_MATCH = "MONOMOD_CORE_MATCH=\"1\\.3\\.3(-alpha\\.dev)?\\+aa4a84749\"\n";
-
 let root: string;
 
 beforeEach(async () => {
@@ -123,33 +121,21 @@ describe("hasX64ModLoader", () => {
         release = path.join(root, "release");
         await fs.ensureDir(instance);
         await fs.outputFile(path.join(release, "winhttp.dll"), "arm64 doorstop");
-        await fs.outputFile(path.join(release, "versions.env"), `BSIPA_TAG=4.3.7\n${MONOMOD_CORE_MATCH}PROTON_TAG=x\n`);
     });
 
     it("is false without BSIPA", async () => {
         await expect(hasX64ModLoader(instance, release)).resolves.toBe(false);
     });
 
-    it("is false with the release's own files", async () => {
+    // A reinstall doesn't replace MonoMod.Core, so an old one must not ask for a reinstall at every launch
+    it.each(["1.3.5+d798a2d11", "1.3.3+aa4a84749"])("is false with the release's winhttp.dll, whatever MonoMod.Core BSIPA has (%s)", async monoMod => {
         await fs.outputFile(path.join(instance, "winhttp.dll"), "arm64 doorstop");
-        await fs.outputFile(path.join(instance, "Libs", "MonoMod.Core.dll"), "MZ 1.3.4+69fdc9deb");
+        await fs.outputFile(path.join(instance, "Libs", "MonoMod.Core.dll"), `MZ ${monoMod}`);
         await expect(hasX64ModLoader(instance, release)).resolves.toBe(false);
     });
 
     it("is true once BSIPA's own Doorstop is back", async () => {
         await fs.outputFile(path.join(instance, "winhttp.dll"), "x64 doorstop");
-        await expect(hasX64ModLoader(instance, release)).resolves.toBe(true);
-    });
-
-    it("fails when the release has no rule for MonoMod.Core", async () => {
-        await fs.outputFile(path.join(instance, "winhttp.dll"), "arm64 doorstop");
-        await fs.outputFile(path.join(release, "versions.env"), "BSIPA_TAG=4.3.7\n");
-        await expect(hasX64ModLoader(instance, release)).rejects.toThrow("MonoMod.Core");
-    });
-
-    it("is true once only BSIPA's own MonoMod.Core is back", async () => {
-        await fs.outputFile(path.join(instance, "winhttp.dll"), "arm64 doorstop");
-        await fs.outputFile(path.join(instance, "Libs", "MonoMod.Core.dll"), Buffer.from("MZ\xff\0 1.3.3+aa4a84749 \xfe", "latin1"));
         await expect(hasX64ModLoader(instance, release)).resolves.toBe(true);
     });
 });
@@ -170,7 +156,6 @@ async function packRelease(status: object): Promise<{ tarball: string; sha256: s
         "",
     ].join("\n"));
     await fs.outputFile(path.join(folder, "winhttp.dll"), "arm64 doorstop");
-    await fs.outputFile(path.join(folder, "versions.env"), MONOMOD_CORE_MATCH);
 
     const tarball = path.join(root, "assets", "bs-arm64", ARTIFACT);
     await fs.ensureDir(path.dirname(tarball));
