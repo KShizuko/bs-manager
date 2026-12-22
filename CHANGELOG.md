@@ -1,6 +1,4 @@
-## Not released yet ~
-[PR Merged since the last release](https://github.com/Zagrios/bs-manager/pulls?q=is%3Apr+is%3Amerged+merged%3A%3E2025-02-03)\
-[PR Merged since the last alpha](https://github.com/Zagrios/bs-manager/pulls?q=is%3Apr+is%3Amerged+merged%3A%3E2025-02-03)
+## [1.6.0.1](https://github.com/KShizuko/bs-manager/releases/tag/v1.6.0.1) (Dec 22, 2026)
 
 ### Steam Frame build
 - Maps, playlists, models, OneClick links and in-app updates are switched off. Sharing the `CustomLevels` folder between versions still works.
